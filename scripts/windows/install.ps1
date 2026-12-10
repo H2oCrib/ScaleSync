@@ -22,7 +22,7 @@ $sc.TargetPath       = "$Env:SystemRoot\System32\wscript.exe"
 $sc.Arguments        = "`"$target`""
 $sc.WorkingDirectory = $scriptDir
 $sc.IconLocation     = "$iconPath,0"
-$sc.Description      = 'ScaleSync — cannabis scale weight verification'
+$sc.Description      = 'ScaleSync - cannabis scale weight verification'
 $sc.WindowStyle      = 7  # Minimized (wscript is already hidden, this is belt-and-suspenders)
 $sc.Save()
 

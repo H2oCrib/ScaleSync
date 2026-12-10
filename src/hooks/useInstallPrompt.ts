@@ -60,11 +60,33 @@ function buildInstructions(platform: Platform, browser: Browser): string {
   return 'Open the browser menu and choose "Install ScaleSync…" or "Create shortcut".';
 }
 
+// Chrome fires beforeinstallprompt once, often before React mounts whatever
+// screen shows the install button. Catch it at module load and keep it here,
+// so any component that mounts later can still use it.
+let deferredEvent: BeforeInstallPromptEvent | null = null;
+let installedThisSession = false;
+const listeners = new Set<() => void>();
+const notify = () => listeners.forEach((fn) => fn());
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredEvent = e as BeforeInstallPromptEvent;
+    notify();
+  });
+  window.addEventListener('appinstalled', () => {
+    installedThisSession = true;
+    deferredEvent = null;
+    notify();
+  });
+}
+
 export function useInstallPrompt(): InstallPromptState {
-  const [deferred, setDeferred] = useState<BeforeInstallPromptEvent | null>(null);
+  const [deferred, setDeferred] = useState<BeforeInstallPromptEvent | null>(() => deferredEvent);
   const [installed, setInstalled] = useState(() => {
     if (typeof window === 'undefined') return false;
     return (
+      installedThisSession ||
       window.matchMedia?.('(display-mode: standalone)').matches ||
       // iOS Safari
       (window.navigator as Navigator & { standalone?: boolean }).standalone === true
@@ -74,20 +96,13 @@ export function useInstallPrompt(): InstallPromptState {
   const [browser] = useState<Browser>(() => detectBrowser());
 
   useEffect(() => {
-    const onBefore = (e: Event) => {
-      e.preventDefault();
-      setDeferred(e as BeforeInstallPromptEvent);
+    const sync = () => {
+      setDeferred(deferredEvent);
+      if (installedThisSession) setInstalled(true);
     };
-    const onInstalled = () => {
-      setInstalled(true);
-      setDeferred(null);
-    };
-    window.addEventListener('beforeinstallprompt', onBefore);
-    window.addEventListener('appinstalled', onInstalled);
-    return () => {
-      window.removeEventListener('beforeinstallprompt', onBefore);
-      window.removeEventListener('appinstalled', onInstalled);
-    };
+    listeners.add(sync);
+    sync();
+    return () => { listeners.delete(sync); };
   }, []);
 
   const install = useCallback(async () => {
@@ -95,6 +110,8 @@ export function useInstallPrompt(): InstallPromptState {
     try {
       await deferred.prompt();
       const choice = await deferred.userChoice;
+      // An event can only be prompted once.
+      deferredEvent = null;
       setDeferred(null);
       if (choice.outcome === 'accepted') setInstalled(true);
       return choice.outcome;

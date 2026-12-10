@@ -19,7 +19,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\windows\install.ps1
 ## Prereqs
 
 - **Node.js** (the launcher runs `npm run dev`). Install from nodejs.org or via winget: `winget install OpenJS.NodeJS`.
-- **One time:** `cd <repo> && npm install` — the launcher assumes dependencies are already installed.
+- Dependencies install automatically on first launch if `node_modules` is missing.
 - **`.env.local`** in the repo root if you want cloud sync. Copy from `.env.example` and fill in Supabase keys.
 
 ## What the pieces do

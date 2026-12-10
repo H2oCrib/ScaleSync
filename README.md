@@ -22,21 +22,24 @@ Open **http://localhost:5173** in **Chrome** (Web Serial API is required for the
 
 Click **Demo Mode** on the connect screen if you don't have a scale handy.
 
-## Desktop Launcher (macOS)
+## Desktop Icon (macOS and Windows)
 
-One-click launch from your Desktop without touching the terminal.
+Open the app and press **Add to desktop** on the start page. That builds a ScaleSync icon on the Desktop (`ScaleSync.app` on macOS, `ScaleSync.lnk` on Windows). The button only appears on the computer running the dev server, never on phones using the scanner page.
+
+Or build it from a terminal:
 
 ```bash
-./scripts/build-app.sh           # drops ScaleSync.app on your Desktop
-# (optional) regenerate the icon from the bundled SVG
-./scripts/generate-icon.sh
-./scripts/build-app.sh           # rebuild to embed the new icon
+./scripts/build-app.sh                                         # macOS
+powershell -ExecutionPolicy Bypass -File .\scripts\windows\install.ps1   # Windows
 ```
 
 Double-clicking the icon:
-1. Starts the Vite dev server in the background (logs to `~/Library/Logs/ScaleSync/dev-server.log`)
-2. Waits up to 30s for `:5173` to respond
-3. Opens Chrome in chromeless `--app=` mode full-screen — no URL bar, no tabs, just ScaleSync
+1. Finds Node (nvm, Volta, Homebrew or nodejs.org installs) and runs `npm install` on first launch if needed
+2. Starts the dev server on port 5173 in the background if it isn't running (logs to `~/Library/Logs/ScaleSync/dev-server.log` or `%LOCALAPPDATA%\ScaleSync\dev-server.log`)
+3. Checks `/__scalesync/health`, so another program on port 5173 is reported instead of opened by mistake
+4. Opens Chrome or Edge in `--app=` mode, with no URL bar or tabs
+
+If you move the project folder, press **Add to desktop** again (or rerun the script) so the icon points at the new location. To regenerate the macOS icon art, run `./scripts/generate-icon.sh` and rebuild.
 
 Falls back to Edge → Brave → default browser if Chrome isn't installed.
 

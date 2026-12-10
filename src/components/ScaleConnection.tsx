@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { listCompletedHarvests, type CloudHarvestHistoryItem } from '../lib/cloud';
 import { GRAMS_PER_LB } from '../lib/types';
+import { DesktopIconCard } from './DesktopIconCard';
 
 interface ScaleConnectionProps {
   connected: boolean;
@@ -104,6 +105,8 @@ export function ScaleConnection({ connected, onConnect, onDisconnect, onDemoMode
             {error}
           </p>
         )}
+
+        <DesktopIconCard />
       </div>
 
       {/* RIGHT — Recent Harvests */}

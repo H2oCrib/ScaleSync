@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { WebSocketServer, WebSocket } from 'ws'
 import type { PluginOption } from 'vite'
+import { desktopLauncherPlugin } from './scripts/desktop-launcher-plugin'
 
 function scannerRelayPlugin(): PluginOption {
   return {
@@ -58,7 +59,7 @@ function scannerRelayPlugin(): PluginOption {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), scannerRelayPlugin()],
+  plugins: [react(), tailwindcss(), scannerRelayPlugin(), desktopLauncherPlugin()],
   server: {
     host: true,
   },

@@ -5,32 +5,43 @@
 
 set -e
 
-APP_DIR="/Users/h2ocrib/Desktop/OHAUSE SCALE APP"
+# Repo root = one level up from this script, wherever the folder lives.
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${HOME}/Desktop/ScaleSync.app"
 LAUNCHER="${APP_DIR}/scripts/launch.sh"
+BUNDLE_ID="com.scalesync.launcher"
 
 if [ ! -f "${LAUNCHER}" ]; then
   echo "launcher script missing at ${LAUNCHER}" >&2
   exit 1
 fi
 
-# Make sure the underlying launcher is executable.
-chmod +x "${LAUNCHER}"
+# Replace an older ScaleSync icon, but never delete some other app that
+# happens to have the same name.
+if [ -e "${OUT}" ]; then
+  EXISTING_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${OUT}/Contents/Info.plist" 2>/dev/null || true)"
+  if [ "${EXISTING_ID}" != "${BUNDLE_ID}" ]; then
+    echo "A different app named ScaleSync.app is already on the Desktop. Rename or move it, then try again." >&2
+    exit 1
+  fi
+fi
 
-# Start fresh if a previous bundle is there.
-rm -rf "${OUT}"
+# Build next to the target, then swap it in, so a failure never leaves a
+# half-built icon on the Desktop.
+STAGE="$(mktemp -d "${HOME}/Desktop/.ScaleSync-build.XXXXXX")"
+trap 'rm -rf "${STAGE}"' EXIT
+BUNDLE="${STAGE}/ScaleSync.app"
+mkdir -p "${BUNDLE}/Contents/MacOS" "${BUNDLE}/Contents/Resources"
 
-mkdir -p "${OUT}/Contents/MacOS" "${OUT}/Contents/Resources"
-
-# Embed the launcher INSIDE the bundle. macOS TCC blocks .app bundles from
-# reading arbitrary user-dir files, so a shim that execs ~/Desktop/.../launch.sh
-# hits "Operation not permitted". Copying the script in makes the bundle
-# self-contained and sidesteps the sandbox.
-cp "${LAUNCHER}" "${OUT}/Contents/MacOS/ScaleSync"
-chmod +x "${OUT}/Contents/MacOS/ScaleSync"
+# Embed the launcher INSIDE the bundle with the repo path baked in. macOS TCC
+# blocks .app bundles from exec-ing scripts elsewhere in user folders, so a
+# shim that calls ~/Desktop/.../launch.sh hits "Operation not permitted".
+LAUNCHER_SRC="$(cat "${LAUNCHER}")"
+printf '%s\n' "${LAUNCHER_SRC//__SCALESYNC_APP_DIR__/${APP_DIR}}" > "${BUNDLE}/Contents/MacOS/ScaleSync"
+chmod +x "${BUNDLE}/Contents/MacOS/ScaleSync"
 
 # Info.plist — bare minimum metadata for macOS to treat this as an app.
-cat > "${OUT}/Contents/Info.plist" <<'PLIST'
+cat > "${BUNDLE}/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -62,12 +73,17 @@ PLIST
 # Copy icon if present; otherwise the app uses the generic macOS icon.
 ICON_SRC="${APP_DIR}/scripts/AppIcon.icns"
 if [ -f "${ICON_SRC}" ]; then
-  cp "${ICON_SRC}" "${OUT}/Contents/Resources/AppIcon.icns"
+  cp "${ICON_SRC}" "${BUNDLE}/Contents/Resources/AppIcon.icns"
 fi
 
 # Clear Gatekeeper quarantine so it launches without the "from the internet"
 # prompt, since we built it locally.
-xattr -cr "${OUT}" 2>/dev/null || true
+xattr -cr "${BUNDLE}" 2>/dev/null || true
+
+rm -rf "${OUT}"
+mv "${BUNDLE}" "${OUT}"
+# Nudge Finder to pick up the icon right away.
+touch "${OUT}"
 
 echo "Built: ${OUT}"
 echo "Double-click it on the Desktop to launch ScaleSync."
