@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
 
 interface ScannerPortalProps {
   wsUrl: string;
@@ -11,35 +11,32 @@ export function ScannerPortal({ wsUrl }: ScannerPortalProps) {
   const [sendCount, setSendCount] = useState(0);
   const wsRef = useRef<WebSocket | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const reconnectRef = useRef<number | null>(null);
-
-  const connect = useCallback(() => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) return;
-
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      setConnected(true);
-      if (reconnectRef.current) clearTimeout(reconnectRef.current);
-    };
-
-    ws.onclose = () => {
-      setConnected(false);
-      // Auto-reconnect after 2s
-      reconnectRef.current = window.setTimeout(connect, 2000);
-    };
-
-    ws.onerror = () => ws.close();
-  }, [wsUrl]);
 
   useEffect(() => {
-    connect();
+    // `disposed` stops onclose from scheduling a reconnect after unmount.
+    let disposed = false;
+    let reconnectTimer: number | null = null;
+
+    const open = () => {
+      if (disposed) return;
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+      ws.onopen = () => setConnected(true);
+      ws.onclose = () => {
+        setConnected(false);
+        // Auto-reconnect after 2s
+        if (!disposed) reconnectTimer = window.setTimeout(open, 2000);
+      };
+      ws.onerror = () => ws.close();
+    };
+
+    open();
     return () => {
-      if (reconnectRef.current) clearTimeout(reconnectRef.current);
+      disposed = true;
+      if (reconnectTimer !== null) clearTimeout(reconnectTimer);
       wsRef.current?.close();
     };
-  }, [connect]);
+  }, [wsUrl]);
 
   // Keep input focused
   useEffect(() => {
@@ -66,7 +63,7 @@ export function ScannerPortal({ wsUrl }: ScannerPortalProps) {
   };
 
   return (
-    <div className="min-h-screen bg-[#0F1117] flex flex-col">
+    <div className="min-h-screen bg-base-950 flex flex-col">
       {/* Status bar */}
       <div className={`h-1 ${connected ? 'bg-green-500' : 'bg-red-500 animate-pulse'}`} />
 
@@ -76,12 +73,12 @@ export function ScannerPortal({ wsUrl }: ScannerPortalProps) {
           <h1 className="text-lg font-semibold text-gray-100">RFID Scanner</h1>
           <div className="flex items-center justify-center gap-2 mt-1">
             <div className={`w-2 h-2 rounded-full ${connected ? 'bg-green-500' : 'bg-red-500 animate-pulse'}`} />
-            <span className={`text-xs font-medium uppercase tracking-wider ${connected ? 'text-green-400' : 'text-red-400'}`}>
+            <span className={`text-[13px] font-medium ${connected ? 'text-green-400' : 'text-red-400'}`}>
               {connected ? 'Connected' : 'Reconnecting...'}
             </span>
           </div>
           {sendCount > 0 && (
-            <p className="text-xs text-gray-600 font-mono mt-1">{sendCount} tags sent</p>
+            <p className="text-[13px] text-gray-600 font-mono mt-1">{sendCount} tags sent</p>
           )}
         </div>
 
@@ -94,7 +91,7 @@ export function ScannerPortal({ wsUrl }: ScannerPortalProps) {
             onChange={e => setTagInput(e.target.value)}
             placeholder={connected ? 'Pull trigger to scan...' : 'Waiting for connection...'}
             disabled={!connected}
-            className="w-full px-4 py-5 bg-[#1A1D27] border-2 border-[#2A2F3F] rounded-xl text-gray-100 placeholder-gray-600 focus:outline-none focus:border-green-500/50 font-mono text-lg text-center disabled:opacity-40"
+            className="w-full px-4 py-5 bg-base-850 border-2 border-base-600 rounded-xl text-gray-100 placeholder-gray-600 focus:outline-none focus:border-cyan-500/50 font-mono text-lg text-center disabled:opacity-40"
             autoFocus
             autoComplete="off"
             autoCorrect="off"
@@ -104,7 +101,7 @@ export function ScannerPortal({ wsUrl }: ScannerPortalProps) {
           {tagInput && (
             <button
               type="submit"
-              className="w-full mt-2 py-4 bg-green-600 active:bg-green-500 text-white font-medium rounded-xl text-base"
+              className="w-full mt-2 py-4 bg-cyan-600 active:bg-cyan-500 text-white font-medium rounded-xl text-base"
             >
               Send Tag
             </button>
@@ -114,17 +111,15 @@ export function ScannerPortal({ wsUrl }: ScannerPortalProps) {
         {/* Last scanned tags */}
         {lastSent.length > 0 && (
           <div className="flex-1 overflow-y-auto">
-            <p className="text-[10px] font-medium uppercase tracking-widest text-gray-600 mb-1.5">Sent Tags</p>
+            <p className="text-[12px] font-medium text-gray-600 mb-1.5">Sent tags</p>
             <div className="space-y-1">
               {lastSent.map((tag, i) => (
                 <div
                   key={`${tag}-${i}`}
-                  className={`flex items-center gap-2 px-3 py-2 rounded-lg ${
-                    i === 0 ? 'bg-green-500/10 border border-green-500/20' : 'bg-[#1A1D27]'
-                  }`}
+                  className={`flex items-center gap-2 px-3 py-2 rounded-lg ${ i === 0 ? 'bg-cyan-500/10 border border-cyan-500/20' : 'bg-base-850' }`}
                 >
-                  <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${i === 0 ? 'bg-green-500' : 'bg-gray-700'}`} />
-                  <span className={`font-mono text-xs truncate ${i === 0 ? 'text-green-400' : 'text-gray-500'}`}>
+                  <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${i === 0 ? 'bg-cyan-500' : 'bg-gray-700'}`} />
+                  <span className={`font-mono text-[13px] truncate ${i === 0 ? 'text-cyan-400' : 'text-gray-500'}`}>
                     {tag}
                   </span>
                 </div>
@@ -138,8 +133,8 @@ export function ScannerPortal({ wsUrl }: ScannerPortalProps) {
           <div className="flex-1 flex items-center justify-center">
             <div className="text-center">
               <p className="text-gray-500 text-sm mb-1">Ready to scan</p>
-              <p className="text-gray-600 text-xs">Pull trigger or type tag ID</p>
-              <p className="text-gray-700 text-xs mt-3">Tags will appear on your Mac</p>
+              <p className="text-gray-600 text-[13px]">Pull trigger or type tag ID</p>
+              <p className="text-gray-700 text-[13px] mt-3">Tags will appear on your Mac</p>
             </div>
           </div>
         )}

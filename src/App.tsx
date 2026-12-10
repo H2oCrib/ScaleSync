@@ -5,45 +5,31 @@ import { ModeSelect } from './components/ModeSelect';
 import { SessionSetup } from './components/SessionSetup';
 import { WeighingStation } from './components/WeighingStation';
 import { VerificationSummary } from './components/VerificationSummary';
-// ScannerHowTo is now embedded in WetSetup — no standalone page
 import { ScannerPortal } from './components/ScannerPortal';
+import { scannerRelayUrl } from './hooks/useScannerRelay';
 import { WetSetup } from './components/WetSetup';
 import { WetWeighingStation } from './components/WetWeighingStation';
 import { WetSummary } from './components/WetSummary';
 import { HarvestHistory } from './components/HarvestHistory';
 import { UserGuide } from './components/UserGuide';
-import { exportExcel } from './lib/export';
-import { exportWetExcel } from './lib/wet-export';
-import { loadSession, clearSession, createDebouncedSave, peekSession } from './lib/session-persistence';
+import { loadSession, clearSession, createDebouncedSave, peekSession, type SaveMode } from './lib/session-persistence';
 import { enqueue as enqueueCloudOp, startFlushWorker } from './lib/outbox';
 import { getDeviceId } from './lib/device-id';
 import { cloudEnabled } from './lib/supabase';
 import { listCloudHarvests, countReadingsPerHarvest, loadCloudHarvest, type CloudHarvestSummary } from './lib/cloud';
 import { useCloudHarvest } from './hooks/useCloudHarvest';
-import type { SaveMode } from './components/WetSetup';
+import { formatTimeAgo } from './lib/format';
 import type {
   AppPhase, ScaleReading, StrainConfig, StrainSession, WeightReading,
   WorkflowMode, HarvestBatchConfig, HarvestSession, WetWeightReading,
 } from './lib/types';
-
-export function formatTimeAgo(date: Date): string {
-  const sec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
-  if (sec < 5) return 'just now';
-  if (sec < 60) return `${sec}s ago`;
-  const min = Math.floor(sec / 60);
-  if (min < 60) return `${min}m ago`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h ago`;
-  return `${Math.floor(hr / 24)}d ago`;
-}
 
 function App() {
   // Check if this is the scanner portal route
   const isScannerPortal = window.location.hash === '#/scanner';
 
   if (isScannerPortal) {
-    const wsUrl = `ws://${window.location.host}/ws/scanner`;
-    return <ScannerPortal wsUrl={wsUrl} />;
+    return <ScannerPortal wsUrl={scannerRelayUrl()} />;
   }
 
   return <MainApp />;
@@ -77,6 +63,11 @@ function MainApp() {
   const [cloudLoadError, setCloudLoadError] = useState<string | null>(null);
   const deviceIdRef = useRef<string>('');
   if (!deviceIdRef.current) deviceIdRef.current = getDeviceId();
+
+  // Latest harvest session, readable from callbacks without stale closures and
+  // without side effects inside setState updaters (StrictMode runs those twice).
+  const harvestSessionRef = useRef<HarvestSession | null>(null);
+  harvestSessionRef.current = harvestSession;
 
   // Global ? shortcut to open guide
   useEffect(() => {
@@ -140,7 +131,8 @@ function MainApp() {
     setWorkflowMode('wet');
     setPhase('wetWeighing');
     setSaveMode('cloud');         // continue syncing new captures back
-    setDemoMode(true);            // no physical scale from a resumed cloud session
+    // Demo mode is NOT forced on: it feeds simulated weights, which would be
+    // auto-captured into a real harvest. The station offers "Connect scale".
     setCloudResumeDismissed(true);
     setPendingResume(null);
     setCloudResumeList([]);
@@ -156,7 +148,7 @@ function MainApp() {
       setHarvestSession(saved.harvestSession);
       setWorkflowMode(saved.workflowMode);
       setPhase(saved.phase);
-      setDemoMode(true); // restored sessions run in demo (no scale connection yet)
+      setSaveMode(saved.saveMode);
       setSessionRestored(true);
       setTimeout(() => setSessionRestored(false), 4000);
     }
@@ -171,9 +163,9 @@ function MainApp() {
   // Auto-save whenever harvestSession changes
   useEffect(() => {
     if (harvestSession && workflowMode) {
-      debouncedSave(harvestSession, workflowMode, phase);
+      debouncedSave(harvestSession, workflowMode, phase, saveMode);
     }
-  }, [harvestSession, workflowMode, phase, debouncedSave]);
+  }, [harvestSession, workflowMode, phase, saveMode, debouncedSave]);
 
   const demoTargetRef = useRef(450);
   const demoTickRef = useRef(0);
@@ -209,7 +201,10 @@ function MainApp() {
           mode: 'G',
         });
       }, 500);
-      return () => { if (demoIntervalRef.current) clearInterval(demoIntervalRef.current); };
+      return () => {
+        if (demoIntervalRef.current) clearInterval(demoIntervalRef.current);
+        setDemoReading(null);
+      };
     }
   }, [demoMode, phase]);
 
@@ -220,8 +215,12 @@ function MainApp() {
   };
 
   const handleConnect = async () => {
-    await scale.connect();
-    // Only advance if actually connected (user didn't cancel picker)
+    await scale.connect(); // phase advances via the effect below once connected
+  };
+
+  // Connect from inside a resumed weighing session and start streaming.
+  const handleConnectMidSession = async () => {
+    if (await scale.connect()) await scale.startContinuous();
   };
 
   // Auto-advance when scale connects
@@ -231,13 +230,17 @@ function MainApp() {
     }
   }, [scale.connected, phase]);
 
+  // Leaves the auto-saved session alone so it can still be resumed later.
   const handleDisconnect = async () => {
     await scale.disconnect();
     setDemoMode(false);
     setWorkflowMode(null);
     setHarvestSession(null);
     setPhase('connect');
-    clearSession();
+    setPendingResume(prev => prev ?? (() => {
+      const meta = peekSession();
+      return meta && meta.recorded > 0 && meta.recorded < meta.total ? meta : null;
+    })());
   };
 
   // ── Mode Selection ──
@@ -295,25 +298,26 @@ function MainApp() {
   }, [sessions.length]);
 
   const handleFinishStrain = async () => {
-    setSessions(prev => {
-      const updated = [...prev];
-      updated[activeSessionIndex] = {
-        ...updated[activeSessionIndex],
-        completed: true,
-      };
-      return updated;
-    });
+    const updated = sessions.map((s, i) => (i === activeSessionIndex ? { ...s, completed: true } : s));
+    setSessions(updated);
 
-    if (activeSessionIndex < sessions.length - 1) {
-      setActiveSessionIndex(prev => prev + 1);
-    } else {
-      await scale.stopContinuous();
-      setPhase('summary');
+    // Strains can be switched mid-session, so "next" is the next unfinished
+    // strain (wrapping around), not simply index + 1.
+    const n = updated.length;
+    for (let step = 1; step < n; step++) {
+      const i = (activeSessionIndex + step) % n;
+      if (!updated[i].completed) {
+        setActiveSessionIndex(i);
+        return;
+      }
     }
+    await scale.stopContinuous();
+    setPhase('summary');
   };
 
-  const handleExport = () => {
-    exportExcel(sessions);
+  const handleExport = async () => {
+    const { exportExcel } = await import('./lib/export');
+    await exportExcel(sessions);
   };
 
   const handleNewSession = () => {
@@ -352,20 +356,48 @@ function MainApp() {
       demoTickRef.current = 0;
     }
     // Fire-and-forget cloud push — never blocks capture.
-    if (saveMode === 'cloud' && harvestSession) {
+    const current = harvestSessionRef.current;
+    if (saveMode === 'cloud' && current) {
       enqueueCloudOp({
         kind: 'pushReadings',
         opId: crypto.randomUUID(),
-        harvestId: harvestSession.config.id,
+        harvestId: current.config.id,
         readings: [reading],
         deviceId: deviceIdRef.current,
       });
     }
-  }, [demoMode, saveMode, harvestSession]);
+  }, [demoMode, saveMode]);
 
+  // Edits, deletes and undo. In cloud mode, mirror the change to Supabase so
+  // removed plants don't linger there and edited weights/tags/renumbering match.
   const handleUpdateWetReadings = useCallback((readings: WetWeightReading[]) => {
-    setHarvestSession(prev => prev ? { ...prev, readings } : prev);
-  }, []);
+    const prev = harvestSessionRef.current;
+    if (!prev) return;
+    setHarvestSession({ ...prev, readings });
+
+    if (saveMode !== 'cloud') return;
+    const nextById = new Map(readings.map(r => [r.id, r]));
+    const removed = prev.readings.filter(r => !nextById.has(r.id)).map(r => r.id);
+    const prevById = new Map(prev.readings.map(r => [r.id, r]));
+    const changed = readings.filter(r => {
+      const old = prevById.get(r.id);
+      return !old || old.tagId !== r.tagId || old.strain !== r.strain
+        || old.weightGrams !== r.weightGrams || old.plantNumber !== r.plantNumber;
+    });
+    const harvestId = prev.config.id;
+    if (removed.length > 0) {
+      enqueueCloudOp({ kind: 'deleteReadings', opId: crypto.randomUUID(), harvestId, readingIds: removed });
+    }
+    if (changed.length > 0) {
+      enqueueCloudOp({
+        kind: 'pushReadings',
+        opId: crypto.randomUUID(),
+        harvestId,
+        readings: changed,
+        deviceId: deviceIdRef.current,
+      });
+    }
+  }, [saveMode]);
 
   // Realtime merge — another device wrote a reading, append if we don't have it.
   const handleRemoteReading = useCallback((incoming: WetWeightReading) => {
@@ -396,12 +428,16 @@ function MainApp() {
     }
   };
 
-  const handleWetExport = () => {
-    if (harvestSession) exportWetExcel(harvestSession);
+  const handleWetExport = async () => {
+    if (!harvestSession) return;
+    const { exportWetExcel } = await import('./lib/wet-export');
+    await exportWetExcel(harvestSession);
   };
 
+  // Continue a session from a saved .json file. File sessions are local-only.
   const handleLoadSession = async (session: HarvestSession) => {
-    setHarvestSession(session);
+    setHarvestSession({ ...session, completed: false });
+    setSaveMode('local');
     setPhase('wetWeighing');
     await scale.startContinuous();
   };
@@ -415,38 +451,34 @@ function MainApp() {
   const activeSession = sessions[activeSessionIndex];
   const isConnected = scale.connected || demoMode;
 
-  const headerTitle = workflowMode === 'wet' ? 'SCALESYNC — HARVEST' : workflowMode === 'dry' ? 'SCALESYNC — VERIFY' : 'SCALESYNC';
+  const workflowChip = workflowMode === 'wet'
+    ? { label: 'Wet harvest', cls: 'bg-base-800 text-gray-300' }
+    : workflowMode === 'dry'
+      ? { label: 'Dry weight', cls: 'bg-base-800 text-gray-300' }
+      : null;
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Header — minimal top bar */}
-      <header className={`px-4 py-2 flex justify-between items-center border-b transition-colors duration-500 ${
-        !isConnected ? 'border-base-800 bg-base-950' :
-        demoMode ? 'border-amber-500/20 bg-base-950' :
-        workflowMode === 'wet' ? 'border-green-500/20 bg-base-950' : 'border-cyan-500/20 bg-base-950'
-      }`}>
-        <div className="flex items-center gap-2">
-          {isConnected && (
-            <div className={`w-1.5 h-1.5 rounded-full ${
-              demoMode ? 'bg-amber-400' : workflowMode === 'wet' ? 'bg-green-400' : 'bg-cyan-400'
-            }`} />
-          )}
-          <span className="text-xs font-mono text-gray-500 uppercase tracking-[0.2em]">
-            {headerTitle}
-          </span>
-        </div>
-        <div className="flex items-center gap-3">
-          {phase === 'weighing' && activeSession && sessions.length > 1 && (
-            <span className="text-[10px] font-mono text-gray-600">
-              {activeSessionIndex + 1}/{sessions.length}
-            </span>
+      <header className="px-4 sm:px-8 h-14 flex justify-between items-center gap-3 border-b border-base-700 bg-base-900">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="font-display text-[22px] font-semibold text-gray-50 leading-none">ScaleSync</span>
+          {workflowChip && (
+            <span className={`px-2 py-0.5 rounded-md text-[13px] font-medium ${workflowChip.cls}`}>{workflowChip.label}</span>
           )}
           {demoMode && (
-            <span className="text-[10px] font-mono text-amber-500/70 uppercase tracking-wider">Demo</span>
+            <span className="px-2 py-0.5 rounded-md text-[13px] font-medium bg-amber-500/15 text-amber-300">Demo</span>
+          )}
+        </div>
+        <div className="flex items-center gap-3 shrink-0">
+          {isConnected && !demoMode && (
+            <span className="hidden sm:inline-flex items-center gap-1.5 text-[13px] text-gray-400">
+              <span className="w-2 h-2 rounded-full bg-green-400" />
+              Scale connected
+            </span>
           )}
           <button
             onClick={() => setGuideOpen(true)}
-            className="w-6 h-6 rounded-full border border-base-600 hover:border-gray-400 text-gray-500 hover:text-gray-300 text-xs font-medium transition-colors flex items-center justify-center"
+            className="w-9 h-9 rounded-full border border-base-600 hover:border-gray-500 text-gray-400 hover:text-gray-100 text-[15px] font-semibold transition-colors flex items-center justify-center"
             aria-label="Open user guide"
             title="User guide (?)"
           >
@@ -459,84 +491,86 @@ function MainApp() {
 
       {/* Session Restored Toast */}
       {sessionRestored && (
-        <div className="bg-green-500/10 border-b border-green-500/20 px-4 py-2 text-center">
-          <span className="text-xs font-medium text-green-400">Session restored from auto-save</span>
+        <div className="bg-cyan-500/10 border-b border-cyan-500/20 px-4 py-2 text-center">
+          <span className="text-[14px] font-medium text-green-300">Session restored from auto-save</span>
         </div>
       )}
 
       {/* Cloud resume list — active harvests started on any device */}
       {!cloudResumeDismissed && cloudResumeList.length > 0 && (phase === 'connect' || phase === 'modeSelect') && (
-        <div className="bg-base-900/60 border-b border-base-700 px-4 py-2.5">
-          <div className="flex items-center justify-between mb-1.5">
-            <div className="flex items-center gap-2 text-[10px] uppercase tracking-widest text-gray-500">
-              <span className="w-1.5 h-1.5 rounded-full bg-sky-400 inline-block" />
-              Cloud · {cloudResumeList.length} active harvest{cloudResumeList.length === 1 ? '' : 's'}
+        <section className="border-b border-base-800 bg-base-900 px-4 sm:px-8 py-4">
+          <div className="max-w-6xl mx-auto">
+            <div className="flex items-center justify-between mb-2.5">
+              <h2 className="text-[20px] font-semibold text-gray-50">
+                In progress on the cloud
+              </h2>
+              <button
+                onClick={handleDismissCloudResume}
+                className="text-[14px] text-gray-500 hover:text-gray-200 transition-colors"
+              >
+                Hide
+              </button>
             </div>
-            <button
-              onClick={handleDismissCloudResume}
-              className="text-[10px] text-gray-600 hover:text-gray-400 uppercase tracking-wider"
-            >
-              Dismiss
-            </button>
-          </div>
-          <div className="space-y-1">
-            {cloudResumeList.map(h => {
-              const isThisDevice = h.device_id === deviceIdRef.current;
-              return (
-                <div key={h.id} className="flex items-center justify-between gap-3 text-xs text-gray-300 bg-base-800/60 border border-base-700 rounded px-2.5 py-1.5">
-                  <div className="min-w-0 flex items-center gap-2">
-                    <span className="font-medium truncate">{h.batch_name}</span>
-                    <span className="font-mono text-gray-500 shrink-0">{h.recorded}/{h.total_plants}</span>
-                    <span className="text-gray-600 shrink-0">started {formatTimeAgo(new Date(h.started_at))}</span>
-                    {!isThisDevice && <span className="text-sky-400/70 text-[10px] shrink-0">other device</span>}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+              {cloudResumeList.map(h => {
+                const isThisDevice = h.device_id === deviceIdRef.current;
+                const pct = h.total_plants > 0 ? Math.min(100, (h.recorded / h.total_plants) * 100) : 0;
+                return (
+                  <div key={h.id} className="rounded-xl border border-base-700 bg-base-850 px-3.5 py-3 flex items-center gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="font-semibold text-[15px] text-gray-100 truncate">{h.batch_name}</span>
+                        <span className="tabular-nums text-[14px] text-gray-300 shrink-0">{h.recorded}/{h.total_plants}</span>
+                      </div>
+                      <div className="mt-1.5 h-1 rounded-full bg-base-700 overflow-hidden">
+                        <div className="h-full bg-cyan-500" style={{ width: `${pct}%` }} />
+                      </div>
+                      <p className="mt-1.5 text-[13px] text-gray-500 truncate">
+                        Started {formatTimeAgo(new Date(h.started_at))}{isThisDevice ? '' : ', other device'}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => handleResumeCloud(h.id)}
+                      className="px-3 py-2 rounded-lg border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/15 text-[14px] font-semibold transition-colors shrink-0"
+                    >
+                      Resume
+                    </button>
                   </div>
-                  <button
-                    onClick={() => handleResumeCloud(h.id)}
-                    className="px-2.5 py-0.5 bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium rounded transition-colors shrink-0"
-                  >
-                    Resume
-                  </button>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
+            {cloudLoadError && (
+              <p className="text-[13px] text-red-400 mt-2">Load failed: {cloudLoadError}</p>
+            )}
           </div>
-          {cloudLoadError && (
-            <p className="text-[10px] text-red-400 mt-1">Load failed: {cloudLoadError}</p>
-          )}
-        </div>
+        </section>
       )}
 
       {/* Resume Pending Session Card */}
       {pendingResume && (phase === 'connect' || phase === 'modeSelect') && (
-        <div className="bg-green-500/5 border-b border-green-500/20 px-4 py-2.5 flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse shrink-0" />
-            <span className="text-xs text-gray-300 truncate">
-              <span className="text-gray-500">Resume:</span>{' '}
-              <span className="font-medium">{pendingResume.batchName}</span>{' '}
-              <span className="text-gray-500 font-mono">
-                {pendingResume.recorded}/{pendingResume.total}
-              </span>
-              <span className="text-gray-600 ml-2">
-                saved {formatTimeAgo(new Date(pendingResume.savedAt))}
-              </span>
-            </span>
+        <section className="bg-cyan-500/[0.08] border-b border-cyan-500/25 px-4 sm:px-8 py-3">
+          <div className="max-w-6xl mx-auto flex items-center justify-between gap-3 flex-wrap">
+            <p className="text-[15px] text-gray-200 min-w-0">
+              Unfinished on this device: <span className="font-semibold text-gray-50">{pendingResume.batchName}</span>,{' '}
+              <span className="tabular-nums">{pendingResume.recorded} of {pendingResume.total}</span> plants,
+              saved {formatTimeAgo(new Date(pendingResume.savedAt))}
+            </p>
+            <div className="flex gap-2 shrink-0">
+              <button
+                onClick={handleResumeSession}
+                className="px-4 py-2 bg-cyan-500 hover:bg-cyan-400 text-base-950 text-[14px] font-semibold rounded-lg transition-colors"
+              >
+                Resume
+              </button>
+              <button
+                onClick={handleDiscardResume}
+                className="px-4 py-2 border border-base-600 hover:border-gray-500 text-gray-300 text-[14px] font-medium rounded-lg transition-colors"
+              >
+                Discard
+              </button>
+            </div>
           </div>
-          <div className="flex gap-2 shrink-0">
-            <button
-              onClick={handleResumeSession}
-              className="px-3 py-1 bg-green-600 hover:bg-green-500 text-white text-xs font-medium rounded transition-colors"
-            >
-              Resume
-            </button>
-            <button
-              onClick={handleDiscardResume}
-              className="px-3 py-1 bg-base-800 hover:bg-base-700 border border-base-600 text-gray-400 text-xs rounded transition-colors"
-            >
-              Discard
-            </button>
-          </div>
-        </div>
+        </section>
       )}
 
       {/* Main Content */}
@@ -622,6 +656,9 @@ function MainApp() {
             workflowMode={workflowMode ?? 'wet'}
             phase={phase}
             lastSavedAt={lastSavedAt}
+            scaleAvailable={scale.connected || demoMode}
+            onConnectScale={handleConnectMidSession}
+            scaleError={scale.error}
           />
         )}
 

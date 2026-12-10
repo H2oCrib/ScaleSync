@@ -46,12 +46,11 @@ export function SessionSetup({ onAddStrain, onStartWeighing, strains }: SessionS
   };
 
   return (
-    <div className="min-h-[80vh] px-8 py-8 max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-[1.1fr_0.9fr] gap-7">
+    <div className="px-4 sm:px-8 py-6 sm:py-10 max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-[1.1fr_0.9fr] gap-7">
       {/* LEFT — Form */}
       <div>
-        <p className="text-[11px] font-mono uppercase tracking-[0.24em] text-gray-500">Step 2 of 3 &middot; Setup</p>
-        <h1 className="mt-1.5 mb-6 text-[26px] lg:text-[28px] font-semibold tracking-[-0.015em] text-gray-50">
-          Build your session
+        <h1 className="mb-6 text-[36px] lg:text-[44px] font-semibold text-gray-50">
+          New dry weight session
         </h1>
 
         <form onSubmit={handleSubmit} className="bg-base-850 border border-base-700 rounded-2xl p-[22px]">
@@ -62,7 +61,7 @@ export function SessionSetup({ onAddStrain, onStartWeighing, strains }: SessionS
               onChange={e => setStrain(e.target.value)}
               placeholder="e.g. Gas Face"
               required
-              className="w-full px-3.5 py-3 bg-base-800 border border-base-700 rounded-xl text-gray-100 placeholder-gray-600 focus:outline-none focus:border-cyan-500/50 font-medium text-[14px]"
+              className="w-full px-3.5 py-3 bg-base-900 border border-base-600 rounded-xl text-gray-50 placeholder-gray-600 focus:outline-none focus:border-cyan-500 font-medium text-[14px]"
             />
           </Field>
 
@@ -75,7 +74,7 @@ export function SessionSetup({ onAddStrain, onStartWeighing, strains }: SessionS
                 placeholder="77"
                 min="1"
                 required
-                className="w-full px-3.5 py-3 bg-base-800 border border-base-700 rounded-xl text-gray-100 placeholder-gray-600 focus:outline-none focus:border-cyan-500/50 font-mono text-[15px]"
+                className="tabular-nums w-full px-3.5 py-3 bg-base-900 border border-base-600 rounded-xl text-gray-50 placeholder-gray-600 focus:outline-none focus:border-cyan-500 text-[15px]"
               />
             </Field>
             <Field label={isBagged ? 'Claimed (g)' : 'Claimed (lbs)'}>
@@ -86,7 +85,7 @@ export function SessionSetup({ onAddStrain, onStartWeighing, strains }: SessionS
                 placeholder={isBagged ? '5000' : '76.78'}
                 min="0"
                 step={isBagged ? '1' : '0.01'}
-                className="w-full px-3.5 py-3 bg-base-800 border border-base-700 rounded-xl text-gray-100 placeholder-gray-600 focus:outline-none focus:border-cyan-500/50 font-mono text-[15px]"
+                className="tabular-nums w-full px-3.5 py-3 bg-base-900 border border-base-600 rounded-xl text-gray-50 placeholder-gray-600 focus:outline-none focus:border-cyan-500 text-[15px]"
               />
             </Field>
           </div>
@@ -99,11 +98,7 @@ export function SessionSetup({ onAddStrain, onStartWeighing, strains }: SessionS
                   key={t}
                   type="button"
                   onClick={() => setType(t)}
-                  className={`px-3 py-[7px] rounded-full text-xs font-medium border transition-colors ${
-                    active
-                      ? 'bg-cyan-500/15 border-cyan-500/55 text-cyan-400'
-                      : 'bg-base-800 border-base-700 text-gray-300 hover:border-base-600'
-                  }`}
+                  className={`px-3 py-[7px] rounded-full text-[13px] font-medium border transition-colors ${ active ? 'bg-cyan-500/15 border-cyan-500/55 text-cyan-400' : 'bg-base-800 border-base-700 text-gray-300 hover:border-base-600' }`}
                 >
                   {t}
                 </button>
@@ -113,7 +108,7 @@ export function SessionSetup({ onAddStrain, onStartWeighing, strains }: SessionS
 
           {/* Partials */}
           <div className="mt-4 pt-4 border-t border-base-700">
-            <p className="text-[11px] font-mono uppercase tracking-[0.18em] text-gray-500 mb-3">
+            <p className="text-[13px] text-gray-500 mb-3 font-medium">
               Partials <span className="text-gray-600 normal-case tracking-normal">optional</span>
             </p>
             <div className="grid grid-cols-2 gap-4">
@@ -124,7 +119,7 @@ export function SessionSetup({ onAddStrain, onStartWeighing, strains }: SessionS
                   onChange={e => setPartialCount(e.target.value)}
                   placeholder="0"
                   min="0"
-                  className="w-full px-3.5 py-3 bg-base-800 border border-base-700 rounded-xl text-gray-100 placeholder-gray-600 focus:outline-none focus:border-cyan-500/50 font-mono text-[15px]"
+                  className="tabular-nums w-full px-3.5 py-3 bg-base-900 border border-base-600 rounded-xl text-gray-50 placeholder-gray-600 focus:outline-none focus:border-cyan-500 text-[15px]"
                 />
               </Field>
               <Field label="Partial size (g)">
@@ -135,7 +130,7 @@ export function SessionSetup({ onAddStrain, onStartWeighing, strains }: SessionS
                   placeholder="226.8"
                   min="1"
                   step="0.1"
-                  className="w-full px-3.5 py-3 bg-base-800 border border-base-700 rounded-xl text-gray-100 placeholder-gray-600 focus:outline-none focus:border-cyan-500/50 font-mono text-[15px]"
+                  className="tabular-nums w-full px-3.5 py-3 bg-base-900 border border-base-600 rounded-xl text-gray-50 placeholder-gray-600 focus:outline-none focus:border-cyan-500 text-[15px]"
                 />
               </Field>
             </div>
@@ -155,9 +150,9 @@ export function SessionSetup({ onAddStrain, onStartWeighing, strains }: SessionS
 
       {/* RIGHT — Queue */}
       <div className="flex flex-col">
-        <p className="text-[11px] font-mono uppercase tracking-[0.24em] text-gray-500 mb-2.5">
-          Queued &middot; {strains.length}
-        </p>
+        <h2 className="text-[22px] font-semibold text-gray-50 mb-2.5">
+          Strains <span className="text-gray-500 tabular-nums">{strains.length}</span>
+        </h2>
         <div className="flex-1 flex flex-col gap-2">
           {strains.length === 0 && (
             <div className="rounded-2xl border border-dashed border-base-600 p-7 text-center text-sm text-gray-500">
@@ -171,7 +166,7 @@ export function SessionSetup({ onAddStrain, onStartWeighing, strains }: SessionS
             >
               <div>
                 <div className="text-[15px] font-semibold text-gray-50">{s.strain}</div>
-                <div className="text-[12px] font-mono text-gray-500 mt-0.5">
+                <div className="tabular-nums text-[12px] text-gray-500 mt-0.5">
                   {s.totalUnits} {s.type === 'Trim' || s.type === 'Popcorn' ? 'bags' : 'units'}
                   {s.claimedLbs != null && ` · ${s.claimedLbs} lbs`}
                   {s.claimedGrams != null && ` · ${s.claimedGrams} g`}
@@ -180,7 +175,7 @@ export function SessionSetup({ onAddStrain, onStartWeighing, strains }: SessionS
               </div>
               <div
                 className="w-7 h-7 rounded-lg flex items-center justify-center"
-                style={{ background: 'rgba(77,208,255,0.14)', color: '#4DD0FF' }}
+                style={{ background: 'color-mix(in srgb, var(--color-cyan-500) 16%, transparent)', color: 'var(--color-cyan-400)' }}
               >
                 <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
                   <path d="M20.25 7.5l-.625 10.632a2.25 2.25 0 01-2.247 2.118H6.622a2.25 2.25 0 01-2.247-2.118L3.75 7.5M10 11.25h4M3.375 7.5h17.25c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125z" />
@@ -193,11 +188,7 @@ export function SessionSetup({ onAddStrain, onStartWeighing, strains }: SessionS
         <button
           onClick={onStartWeighing}
           disabled={!strains.length}
-          className={`mt-3.5 w-full inline-flex items-center justify-center gap-2 px-[18px] py-3.5 rounded-xl text-[15px] font-semibold transition-colors ${
-            strains.length
-              ? 'bg-cyan-500 hover:bg-cyan-400 text-base-950'
-              : 'bg-base-800 text-gray-600 cursor-not-allowed'
-          }`}
+          className={`mt-3.5 w-full inline-flex items-center justify-center gap-2 px-[18px] py-3.5 rounded-xl text-[15px] font-semibold transition-colors ${ strains.length ? 'bg-cyan-500 hover:bg-cyan-400 text-base-950' : 'bg-base-800 text-gray-600 cursor-not-allowed' }`}
         >
           Start weighing
           <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round">
@@ -212,7 +203,7 @@ export function SessionSetup({ onAddStrain, onStartWeighing, strains }: SessionS
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="block">
-      <div className="text-[11px] font-mono uppercase tracking-[0.18em] text-gray-500 mb-1.5">{label}</div>
+      <div className="text-[13px] text-gray-500 mb-1.5 font-medium">{label}</div>
       {children}
     </label>
   );

@@ -1,14 +1,21 @@
 import { useCallback, useRef } from 'react';
 
-const audioCtxRef = { current: null as AudioContext | null };
+let audioCtx: AudioContext | null = null;
 
-function getCtx() {
-  if (!audioCtxRef.current) audioCtxRef.current = new AudioContext();
-  return audioCtxRef.current;
+function getCtx(): AudioContext | null {
+  try {
+    if (!audioCtx) audioCtx = new AudioContext();
+    // Browsers start the context suspended until a user gesture; resume lazily.
+    if (audioCtx.state === 'suspended') void audioCtx.resume();
+    return audioCtx;
+  } catch {
+    return null; // Web Audio unavailable — stay silent rather than crash capture.
+  }
 }
 
 function playTone(freq: number, duration: number, volume = 0.15) {
   const ctx = getCtx();
+  if (!ctx) return;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
   osc.connect(gain);

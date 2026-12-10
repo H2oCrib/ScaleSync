@@ -13,6 +13,7 @@ import { cloudEnabled } from './supabase';
 import {
   pushHarvest,
   pushReadings,
+  deleteReadings,
   markHarvestCompleted,
   type Result,
 } from './cloud';
@@ -36,10 +37,20 @@ export type OutboxOp =
       deviceId: string;
     }
   | {
+      kind: 'deleteReadings';
+      opId: string;
+      harvestId: string;
+      readingIds: string[];
+    }
+  | {
       kind: 'markCompleted';
       opId: string;
       harvestId: string;
     };
+
+function harvestIdOf(op: OutboxOp): string {
+  return op.kind === 'pushHarvest' ? op.session.config.id : op.harvestId;
+}
 
 interface OutboxEntry {
   op: OutboxOp;
@@ -176,6 +187,9 @@ async function executeOp(op: OutboxOp): Promise<Result> {
   if (fresh.kind === 'pushReadings') {
     return pushReadings(fresh.harvestId, fresh.readings, fresh.deviceId);
   }
+  if (fresh.kind === 'deleteReadings') {
+    return deleteReadings(fresh.harvestId, fresh.readingIds);
+  }
   return markHarvestCompleted(fresh.harvestId);
 }
 
@@ -183,31 +197,64 @@ function backoff(attempts: number): number {
   return Math.min(BASE_BACKOFF_MS * Math.pow(2, attempts), MAX_BACKOFF_MS);
 }
 
-async function tick(): Promise<void> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-  const q = readQueue();
-  if (q.length === 0) return;
-
-  const now = Date.now();
-  const due = q.findIndex(e => e.nextAttemptAt <= now);
-  if (due === -1) return;
-
-  const entry = q[due];
-  const result = await executeOp(entry.op);
-
-  if (result.ok) {
-    q.splice(due, 1);
-    writeQueue(q);
-    lastSuccessAt = new Date();
-    lastError = null;
-  } else {
-    entry.attempts += 1;
-    entry.nextAttemptAt = now + backoff(entry.attempts);
-    entry.lastError = result.error;
-    lastError = result.error;
-    writeQueue(q);
+/**
+ * Pick the next op to run. Ops for the same harvest run strictly in order —
+ * a reading must not be pushed before its harvest row exists, and a delete
+ * must not race the push it undoes. Ops for different harvests don't block
+ * each other.
+ */
+function pickNext(q: OutboxEntry[], now: number): OutboxEntry | null {
+  const blocked = new Set<string>();
+  for (const entry of q) {
+    const hid = harvestIdOf(entry.op);
+    if (blocked.has(hid)) continue;
+    if (entry.nextAttemptAt <= now) return entry;
+    blocked.add(hid); // earlier op for this harvest is backing off
   }
-  emit();
+  return null;
+}
+
+let ticking = false;
+
+async function tick(): Promise<void> {
+  // Never run two ticks at once: a slow request would otherwise let the next
+  // interval execute the same op again.
+  if (ticking) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  const entry = pickNext(readQueue(), Date.now());
+  if (!entry) return;
+
+  ticking = true;
+  try {
+    const result = await executeOp(entry.op);
+
+    // Re-read: other ops may have been enqueued while the request was in
+    // flight. Writing back the stale snapshot would silently drop them.
+    const q = readQueue();
+    const idx = q.findIndex(e => e.op.opId === entry.op.opId);
+    if (result.ok) {
+      if (idx !== -1) q.splice(idx, 1);
+      lastSuccessAt = new Date();
+      lastError = null;
+    } else {
+      if (idx !== -1) {
+        const attempts = q[idx].attempts + 1;
+        q[idx] = {
+          ...q[idx],
+          attempts,
+          nextAttemptAt: Date.now() + backoff(attempts),
+          lastError: result.error,
+        };
+      }
+      lastError = result.error;
+    }
+    writeQueue(q);
+  } catch (e) {
+    lastError = e instanceof Error ? e.message : String(e);
+  } finally {
+    ticking = false;
+    emit();
+  }
 }
 
 let workerId: ReturnType<typeof setInterval> | null = null;
@@ -221,9 +268,17 @@ export function startFlushWorker(): () => void {
   workerId = setInterval(() => {
     void tick();
   }, TICK_MS);
+  // Retry right away when the network comes back instead of waiting out backoff.
+  const onOnline = () => {
+    const q = readQueue().map(e => ({ ...e, nextAttemptAt: Date.now() }));
+    writeQueue(q);
+    void tick();
+  };
+  window.addEventListener('online', onOnline);
   // Drain once immediately on start.
   void tick();
   return () => {
+    window.removeEventListener('online', onOnline);
     if (workerId !== null) {
       clearInterval(workerId);
       workerId = null;

@@ -11,7 +11,6 @@
 
 import { supabase } from './supabase';
 import { parseSessionFile } from './session-persistence';
-import { parseHarvestXlsx } from './wet-import';
 import type {
   HarvestSession,
   WetWeightReading,
@@ -33,6 +32,26 @@ function ok<T>(data: T): Result<T> {
 function requireClient() {
   if (!supabase) return err('Supabase not configured');
   return null;
+}
+
+/**
+ * PostgREST caps every response at 1000 rows by default. A single harvest can
+ * exceed that (900+ plants), so page through with .range() until a short page.
+ * `build` must return a fresh, fully-filtered and ordered query each call.
+ */
+const PAGE_SIZE = 1000;
+
+async function fetchAllRows<T>(
+  build: () => { range: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }> },
+): Promise<{ data: T[]; error: string | null }> {
+  const all: T[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await build().range(from, from + PAGE_SIZE - 1);
+    if (error) return { data: all, error: error.message };
+    const rows = (data ?? []) as T[];
+    all.push(...rows);
+    if (rows.length < PAGE_SIZE) return { data: all, error: null };
+  }
 }
 
 // ─── Harvest row + strain rows ────────────────────────────────────────────
@@ -122,6 +141,23 @@ export async function pushReadings(
   return ok(undefined);
 }
 
+/** Remove readings that were undone / deleted locally. */
+export async function deleteReadings(
+  harvestId: string,
+  readingIds: string[],
+): Promise<Result> {
+  const missing = requireClient();
+  if (missing) return missing;
+  if (readingIds.length === 0) return ok(undefined);
+  const { error } = await supabase!
+    .from('harvest_readings')
+    .delete()
+    .eq('harvest_id', harvestId)
+    .in('id', readingIds);
+  if (error) return err(`harvest_readings delete: ${error.message}`);
+  return ok(undefined);
+}
+
 // ─── Completion ───────────────────────────────────────────────────────────
 
 export async function markHarvestCompleted(
@@ -173,6 +209,7 @@ export async function importHarvestReport(
   let workflowMode: WorkflowMode = 'wet';
 
   if (isXlsx) {
+    const { parseHarvestXlsx } = await import('./wet-import'); // pulls in exceljs on demand
     harvestSession = await parseHarvestXlsx(file);
     if (!harvestSession) return err('Invalid Excel report — expected a ScaleSync wet-weight export with Summary + Detail sheets');
   } else if (isJson) {
@@ -241,7 +278,7 @@ export async function deleteCloudHarvest(harvestId: string): Promise<Result> {
   return ok(undefined);
 }
 
-// ─── List + load (used by Phase 5 resume flow; exported now for outbox tests) ──
+// ─── List + load (resume + history) ──────────────────────────────────────
 
 export interface CloudHarvestSummary {
   id: string;
@@ -294,14 +331,17 @@ export async function listCompletedHarvests(
   if (rows.length === 0) return ok([]);
 
   const ids = rows.map(r => r.id);
-  const { data: readingRows, error: rErr } = await supabase!
-    .from('harvest_readings')
-    .select('harvest_id, weight_grams')
-    .in('harvest_id', ids);
-  if (rErr) return err(`history readings: ${rErr.message}`);
+  const { data: readingRows, error: rErr } = await fetchAllRows<{ harvest_id: string; weight_grams: string | number }>(
+    () => supabase!
+      .from('harvest_readings')
+      .select('harvest_id, weight_grams')
+      .in('harvest_id', ids)
+      .order('id', { ascending: true }),
+  );
+  if (rErr) return err(`history readings: ${rErr}`);
 
   const totals: Record<string, { weight: number; count: number }> = {};
-  for (const r of (readingRows ?? []) as { harvest_id: string; weight_grams: string | number }[]) {
+  for (const r of readingRows) {
     const k = r.harvest_id;
     if (!totals[k]) totals[k] = { weight: 0, count: 0 };
     totals[k].weight += Number(r.weight_grams);
@@ -324,14 +364,20 @@ export async function countReadingsPerHarvest(
   const missing = requireClient();
   if (missing) return missing;
   if (harvestIds.length === 0) return ok({});
-  const { data, error } = await supabase!
-    .from('harvest_readings')
-    .select('harvest_id')
-    .in('harvest_id', harvestIds);
-  if (error) return err(`readings count: ${error.message}`);
+  // Server-side exact counts (head: true → no rows transferred, no 1000 cap).
   const counts: Record<string, number> = {};
-  for (const row of (data ?? []) as { harvest_id: string }[]) {
-    counts[row.harvest_id] = (counts[row.harvest_id] ?? 0) + 1;
+  const results = await Promise.all(
+    harvestIds.map(id =>
+      supabase!
+        .from('harvest_readings')
+        .select('id', { count: 'exact', head: true })
+        .eq('harvest_id', id)
+        .then(({ count, error }) => ({ id, count, error })),
+    ),
+  );
+  for (const r of results) {
+    if (r.error) return err(`readings count: ${r.error.message}`);
+    counts[r.id] = r.count ?? 0;
   }
   return ok(counts);
 }
@@ -361,12 +407,22 @@ export async function loadCloudHarvest(
     .order('position', { ascending: true });
   if (sErr) return err(`strains load: ${sErr.message}`);
 
-  const { data: readingRows, error: rErr } = await supabase!
-    .from('harvest_readings')
-    .select('id, plant_number, strain, tag_id, weight_grams, captured_at')
-    .eq('harvest_id', harvestId)
-    .order('captured_at', { ascending: true });
-  if (rErr) return err(`readings load: ${rErr.message}`);
+  const { data: readingRows, error: rErr } = await fetchAllRows<{
+    id: string;
+    plant_number: number;
+    strain: string;
+    tag_id: string;
+    weight_grams: string | number;
+    captured_at: string;
+  }>(
+    () => supabase!
+      .from('harvest_readings')
+      .select('id, plant_number, strain, tag_id, weight_grams, captured_at')
+      .eq('harvest_id', harvestId)
+      .order('captured_at', { ascending: true })
+      .order('id', { ascending: true }),
+  );
+  if (rErr) return err(`readings load: ${rErr}`);
 
   const session: HarvestSession = {
     config: {
@@ -379,7 +435,7 @@ export async function loadCloudHarvest(
         plantCount: s.plant_count,
       })),
     },
-    readings: (readingRows ?? []).map(r => ({
+    readings: readingRows.map(r => ({
       id: r.id,
       plantNumber: r.plant_number,
       strain: r.strain,

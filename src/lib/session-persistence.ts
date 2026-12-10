@@ -1,5 +1,7 @@
 import type { HarvestSession, WorkflowMode, AppPhase } from './types';
 
+export type SaveMode = 'local' | 'cloud';
+
 const STORAGE_KEY = 'scalesync-session';
 const LEGACY_STORAGE_KEY = 'ohause-wet-session';
 
@@ -8,6 +10,31 @@ interface SavedState {
   workflowMode: WorkflowMode;
   phase: AppPhase;
   savedAt: string;
+  /** Absent in files written before cloud sync existed → treat as 'local'. */
+  saveMode?: SaveMode;
+}
+
+export interface RestoredState {
+  harvestSession: HarvestSession;
+  workflowMode: WorkflowMode;
+  phase: AppPhase;
+  saveMode: SaveMode;
+}
+
+function rehydrate(state: SavedState): RestoredState | null {
+  const hs = state.harvestSession;
+  if (!hs?.config || !Array.isArray(hs.config.strains) || !Array.isArray(hs.readings)) return null;
+  if (!state.workflowMode || !state.phase) return null;
+  return {
+    harvestSession: {
+      ...hs,
+      config: { ...hs.config, date: new Date(hs.config.date as unknown as string) },
+      readings: hs.readings.map(r => ({ ...r, timestamp: new Date(r.timestamp as unknown as string) })),
+    },
+    workflowMode: state.workflowMode,
+    phase: state.phase,
+    saveMode: state.saveMode === 'cloud' ? 'cloud' : 'local',
+  };
 }
 
 /** Serialize session to localStorage. Converts Dates to ISO strings. */
@@ -15,27 +42,15 @@ export function saveSession(
   harvestSession: HarvestSession,
   workflowMode: WorkflowMode,
   phase: AppPhase,
+  saveMode: SaveMode = 'local',
 ): void {
   try {
     const state: SavedState = {
-      harvestSession: {
-        ...harvestSession,
-        config: {
-          ...harvestSession.config,
-          date: harvestSession.config.date instanceof Date
-            ? harvestSession.config.date
-            : new Date(harvestSession.config.date),
-        },
-        readings: harvestSession.readings.map(r => ({
-          ...r,
-          timestamp: r.timestamp instanceof Date
-            ? r.timestamp
-            : new Date(r.timestamp),
-        })),
-      },
+      harvestSession,
       workflowMode,
       phase,
       savedAt: new Date().toISOString(),
+      saveMode,
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch {
@@ -44,11 +59,7 @@ export function saveSession(
 }
 
 /** Load saved session from localStorage. Returns null if none exists. */
-export function loadSession(): {
-  harvestSession: HarvestSession;
-  workflowMode: WorkflowMode;
-  phase: AppPhase;
-} | null {
+export function loadSession(): RestoredState | null {
   try {
     // Migrate legacy key if present
     let raw = localStorage.getItem(STORAGE_KEY);
@@ -61,26 +72,7 @@ export function loadSession(): {
       }
     }
     if (!raw) return null;
-
-    const state = JSON.parse(raw) as SavedState;
-    if (!state.harvestSession || !state.workflowMode || !state.phase) return null;
-
-    // Convert ISO strings back to Date objects
-    return {
-      harvestSession: {
-        ...state.harvestSession,
-        config: {
-          ...state.harvestSession.config,
-          date: new Date(state.harvestSession.config.date as unknown as string),
-        },
-        readings: state.harvestSession.readings.map(r => ({
-          ...r,
-          timestamp: new Date(r.timestamp as unknown as string),
-        })),
-      },
-      workflowMode: state.workflowMode,
-      phase: state.phase,
-    };
+    return rehydrate(JSON.parse(raw) as SavedState);
   } catch {
     return null;
   }
@@ -147,34 +139,14 @@ export function exportSessionFile(
   a.href = url;
   a.download = `harvest-${name}-${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
-  URL.revokeObjectURL(url);
+  // Revoking synchronously can cancel the download in some browsers.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /** Import session from a JSON file. Returns parsed state or null on error. */
-export function parseSessionFile(json: string): {
-  harvestSession: HarvestSession;
-  workflowMode: WorkflowMode;
-  phase: AppPhase;
-} | null {
+export function parseSessionFile(json: string): RestoredState | null {
   try {
-    const state = JSON.parse(json) as SavedState;
-    if (!state.harvestSession || !state.workflowMode || !state.phase) return null;
-
-    return {
-      harvestSession: {
-        ...state.harvestSession,
-        config: {
-          ...state.harvestSession.config,
-          date: new Date(state.harvestSession.config.date as unknown as string),
-        },
-        readings: state.harvestSession.readings.map(r => ({
-          ...r,
-          timestamp: new Date(r.timestamp as unknown as string),
-        })),
-      },
-      workflowMode: state.workflowMode,
-      phase: state.phase,
-    };
+    return rehydrate(JSON.parse(json) as SavedState);
   } catch {
     return null;
   }
@@ -188,10 +160,11 @@ export function createDebouncedSave(ms = 300, onSaved?: (at: Date) => void) {
     harvestSession: HarvestSession,
     workflowMode: WorkflowMode,
     phase: AppPhase,
+    saveMode: SaveMode = 'local',
   ) => {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
-      saveSession(harvestSession, workflowMode, phase);
+      saveSession(harvestSession, workflowMode, phase, saveMode);
       onSaved?.(new Date());
     }, ms);
   };

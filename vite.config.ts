@@ -62,4 +62,8 @@ export default defineConfig({
   server: {
     host: true,
   },
+  build: {
+    // exceljs and ag-grid are ~1 MB each but load lazily, off the startup path.
+    chunkSizeWarningLimit: 1000,
+  },
 })

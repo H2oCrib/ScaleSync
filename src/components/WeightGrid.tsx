@@ -92,9 +92,9 @@ export function WeightGrid({ readings, onUpdateReadings }: WeightGridProps) {
   return (
     <div>
       <div className="flex justify-between items-center mb-2">
-        <h3 className="text-sm font-semibold text-gray-400 uppercase">Recorded Weights</h3>
+        <h3 className="text-[17px] font-semibold text-gray-50">Recorded weights</h3>
         <span className="text-sm text-gray-400">
-          Running Total: <span className="text-white font-mono font-semibold">{runningTotal.toFixed(1)} g</span>
+          Running total <span className="tabular-nums text-gray-50 font-semibold">{runningTotal.toFixed(1)} g</span>
         </span>
       </div>
       <div className="ag-theme-alpine-dark w-full" style={{ height: Math.min(400, Math.max(200, readings.length * 42 + 48)) }}>

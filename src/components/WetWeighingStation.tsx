@@ -1,12 +1,12 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import type { ScaleReading, HarvestSession, WetWeightReading } from '../lib/types';
+import type { AppPhase, ScaleReading, HarvestSession, WetWeightReading } from '../lib/types';
 import { GRAMS_PER_LB } from '../lib/types';
 import { useAutoCapture } from '../hooks/useAutoCapture';
 import { useAudio } from '../hooks/useAudio';
 import { useScannerRelay } from '../hooks/useScannerRelay';
 import { useUSBScanner } from '../hooks/useUSBScanner';
 import { exportSessionFile } from '../lib/session-persistence';
-import { formatTimeAgo } from '../App';
+import { formatTimeAgo } from '../lib/format';
 
 interface WetWeighingStationProps {
   session: HarvestSession;
@@ -19,8 +19,12 @@ interface WetWeighingStationProps {
   onStartContinuous: () => void;
   onStopContinuous: () => void;
   workflowMode: 'dry' | 'wet';
-  phase: string;
+  phase: AppPhase;
   lastSavedAt?: Date | null;
+  /** False when neither a real scale nor demo mode is feeding readings. */
+  scaleAvailable: boolean;
+  onConnectScale: () => void;
+  scaleError?: string | null;
 }
 
 export function WetWeighingStation({
@@ -36,16 +40,20 @@ export function WetWeighingStation({
   workflowMode,
   phase,
   lastSavedAt,
+  scaleAvailable,
+  onConnectScale,
+  scaleError,
 }: WetWeighingStationProps) {
   const [autoCapture, setAutoCapture] = useState(true);
-  const [continuousActive, setContinuousActive] = useState(false);
+  // App starts continuous print when entering the station.
+  const [continuousActive, setContinuousActive] = useState(true);
+  const [editError, setEditError] = useState<string | null>(null);
   const [scannedTag, setScannedTag] = useState('');
   const [tagInput, setTagInput] = useState('');
   const [selectedStrain, setSelectedStrain] = useState('');
   const [duplicateAlert, setDuplicateAlert] = useState<string | null>(null);
   const [awaitingWeight, setAwaitingWeight] = useState(false);
   const [lastRecorded, setLastRecorded] = useState<WetWeightReading | null>(null);
-  const [showControls, setShowControls] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValues, setEditValues] = useState<{ tagId: string; strain: string; weightGrams: string }>({ tagId: '', strain: '', weightGrams: '' });
   const [confirmFinish, setConfirmFinish] = useState(false);
@@ -76,6 +84,7 @@ export function WetWeighingStation({
   }, []);
 
   const startEditing = (r: WetWeightReading) => {
+    setEditError(null);
     setEditingId(r.id);
     setEditValues({ tagId: r.tagId, strain: r.strain, weightGrams: r.weightGrams.toFixed(1) });
   };
@@ -83,17 +92,23 @@ export function WetWeighingStation({
   const saveEdit = () => {
     if (!editingId) return;
     const weight = parseFloat(editValues.weightGrams);
-    if (isNaN(weight) || weight <= 0 || !editValues.tagId.trim()) return;
+    const tag = editValues.tagId.trim();
+    if (isNaN(weight) || weight <= 0 || !tag) return;
+    if (session.readings.some(r => r.id !== editingId && r.tagId === tag)) {
+      setEditError(`Tag ${tag} is already recorded`);
+      return;
+    }
+    setEditError(null);
     const updated = session.readings.map(r =>
       r.id === editingId
-        ? { ...r, tagId: editValues.tagId.trim(), strain: editValues.strain, weightGrams: Math.round(weight * 10) / 10 }
+        ? { ...r, tagId: tag, strain: editValues.strain, weightGrams: Math.round(weight * 10) / 10 }
         : r
     );
     onUpdateReadings(updated);
     setEditingId(null);
   };
 
-  const cancelEdit = () => setEditingId(null);
+  const cancelEdit = () => { setEditingId(null); setEditError(null); };
 
   const deleteReading = (id: string) => {
     const updated = session.readings.filter(r => r.id !== id);
@@ -108,7 +123,7 @@ export function WetWeighingStation({
   // Scanner relay ref — set after useAutoCapture so resetAutoCapture is available
   const relayTagHandlerRef = useRef<(tagId: string) => void>(() => {});
 
-  const { connected: scannerRelayConnected } = useScannerRelay({
+  useScannerRelay({
     enabled: true,
     onTagReceived: (tagId: string) => relayTagHandlerRef.current(tagId),
   });
@@ -336,7 +351,9 @@ export function WetWeighingStation({
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [handleManualRecord, awaitingWeight, onTare]);
+    // handleUndoLast / handleCancelTag read session.readings; re-bind when it changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handleManualRecord, awaitingWeight, onTare, session.readings]);
 
   const toggleContinuous = async () => {
     if (continuousActive) {
@@ -358,275 +375,247 @@ export function WetWeighingStation({
       {flash && (
         <div
           aria-hidden="true"
-          className={`fixed inset-0 pointer-events-none z-40 flex items-center justify-center ${
-            flash.kind === 'success'
-              ? 'bg-green-500/30 motion-safe:animate-flash-success'
-              : 'bg-red-500/35 motion-safe:animate-flash-error'
-          }`}
+          className={`fixed inset-0 pointer-events-none z-40 flex items-center justify-center ${ flash.kind === 'success' ? 'bg-green-500/30 motion-safe:animate-flash-success' : 'bg-red-500/35 motion-safe:animate-flash-error' }`}
         >
           {flash.kind === 'success' && (
             <div className="motion-safe:animate-flash-content text-center px-6 py-5 bg-green-600/90 backdrop-blur-sm border-2 border-green-400 rounded-2xl shadow-2xl">
-              <p className="text-[10px] sm:text-xs font-semibold uppercase tracking-[0.25em] text-green-100/80 mb-1">Recorded</p>
+              <p className="text-[12px] sm:text-[13px] font-semibold text-green-100/80 mb-1">Recorded</p>
               <p className="text-2xl sm:text-4xl font-bold text-white tracking-tight mb-1 truncate max-w-[80vw]">
                 {flash.strain}
               </p>
-              <p className="text-base sm:text-xl font-mono text-white/90 tabular-nums">
+              <p className="text-base sm:text-xl text-white/90 tabular-nums">
                 {flash.plantNumber} / {flash.total}
               </p>
-              <p className="text-xs sm:text-sm font-mono text-green-100/80 mt-1">
+              <p className="tabular-nums text-[13px] sm:text-sm text-green-100/80 mt-1">
                 {flash.weightGrams.toFixed(1)} g
               </p>
             </div>
           )}
           {flash.kind === 'error' && (
             <div className="motion-safe:animate-flash-content text-center px-5 py-3 bg-red-600/90 backdrop-blur-sm border-2 border-red-400 rounded-xl shadow-2xl">
-              <p className="text-[10px] sm:text-xs font-semibold uppercase tracking-[0.25em] text-red-100/80 mb-0.5">Duplicate</p>
+              <p className="text-[12px] sm:text-[13px] font-semibold text-red-100/80 mb-0.5">Duplicate</p>
               <p className="text-sm sm:text-base font-mono text-white truncate max-w-[70vw]">{flash.tagId}</p>
             </div>
           )}
         </div>
       )}
       {/* Header */}
-      <div className="flex justify-between items-start mb-2 sm:mb-4">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 mb-0.5">
-            <h2 className="text-lg sm:text-2xl font-semibold text-gray-50 truncate">{session.config.batchName}</h2>
-          </div>
-          <div className="flex items-center gap-2 text-xs text-gray-500 font-mono flex-wrap">
-            <span>Plant {Math.min(nextPlant, totalPlants)} of {totalPlants}</span>
-            {!singleStrain && <><span>&middot;</span><span>{session.config.strains.length} strains</span></>}
+      <div className="flex justify-between items-start gap-3 mb-3 sm:mb-4 flex-wrap">
+        <div className="min-w-0 flex-1 basis-[260px]">
+          <h2 className="text-[30px] sm:text-[40px] font-semibold text-gray-50 truncate">{session.config.batchName}</h2>
+          <div className="mt-1.5 flex items-center gap-x-4 gap-y-1 text-[14px] text-gray-400 flex-wrap tabular-nums">
+            {!singleStrain && <span>{session.config.strains.length} strains</span>}
             {session.readings.length >= 2 && (
               <>
-                <span>&middot;</span>
                 <span title="Recent pace">{paceLabel}</span>
-                <span>&middot;</span>
                 <span title="Estimated time remaining" className={etaLabel === 'done' ? 'text-green-400' : ''}>
-                  ETA {etaLabel}
+                  {etaLabel === 'done' ? 'Done' : `${etaLabel} left`}
                 </span>
               </>
             )}
-            <span>&middot;</span>
-            <span className={`flex items-center gap-1 ${currentReading ? 'text-green-500' : 'text-gray-600'}`}>
-              <span className={`w-1.5 h-1.5 rounded-full inline-block ${currentReading ? 'bg-green-500' : 'bg-gray-600'}`} />
+            <span className={`inline-flex items-center gap-1.5 ${currentReading ? 'text-green-300' : 'text-gray-500'}`}>
+              <span className={`w-2 h-2 rounded-full ${currentReading ? 'bg-green-400' : 'bg-gray-600'}`} />
               Scale
             </span>
-            <span className={`flex items-center gap-1 ${usbScannerConnected ? 'text-green-500' : 'text-gray-600'}`}>
-              <span className={`w-1.5 h-1.5 rounded-full inline-block ${usbScannerConnected ? 'bg-green-500' : 'bg-gray-600'}`} />
+            <span className={`inline-flex items-center gap-1.5 ${usbScannerConnected ? 'text-green-300' : 'text-gray-500'}`}>
+              <span className={`w-2 h-2 rounded-full ${usbScannerConnected ? 'bg-green-400' : 'bg-gray-600'}`} />
               Scanner
             </span>
             {lastSavedAt && (
-              <>
-                <span>&middot;</span>
-                <span className="text-gray-600" title={`Last auto-save: ${lastSavedAt.toLocaleTimeString()}`}>
-                  Saved {formatTimeAgo(lastSavedAt)}
-                </span>
-              </>
+              <span className="text-gray-500" title={`Last auto-save: ${lastSavedAt.toLocaleTimeString()}`}>
+                Saved {formatTimeAgo(lastSavedAt)}
+              </span>
             )}
           </div>
         </div>
-        <div className="flex gap-1.5 sm:gap-2 shrink-0">
-          <button
-            onClick={() => setShowControls(v => !v)}
-            className="sm:hidden px-2.5 py-1.5 bg-base-800 hover:bg-base-700 border border-base-600 rounded text-xs text-gray-400"
-          >
-            {showControls ? 'Hide' : 'Controls'}
-          </button>
-          <div className={`${showControls ? 'flex' : 'hidden'} sm:flex gap-1.5 sm:gap-2`}>
-            <button onClick={onTare} className="px-2.5 sm:px-3 py-1.5 bg-base-800 hover:bg-base-700 border border-base-600 rounded text-xs text-gray-400 transition-colors">
-              TARE
+        <div className="flex gap-2 flex-wrap">
+          <div className="flex gap-2 flex-wrap">
+            <button onClick={onTare} className="h-10 px-3.5 bg-base-850 hover:bg-base-800 border border-base-600 rounded-lg text-[14px] font-medium text-gray-200 transition-colors">
+              Tare
             </button>
-            <button onClick={onZero} className="px-2.5 sm:px-3 py-1.5 bg-base-800 hover:bg-base-700 border border-base-600 rounded text-xs text-gray-400 transition-colors">
-              ZERO
+            <button onClick={onZero} className="h-10 px-3.5 bg-base-850 hover:bg-base-800 border border-base-600 rounded-lg text-[14px] font-medium text-gray-200 transition-colors">
+              Zero
             </button>
             <button
               onClick={toggleContinuous}
-              className={`px-2.5 sm:px-3 py-1.5 border rounded text-xs transition-colors ${
-                continuousActive
-                  ? 'bg-amber-500/15 border-amber-500/30 text-amber-400'
-                  : 'bg-base-800 hover:bg-base-700 border-base-600 text-gray-400'
-              }`}
+              className={`h-10 px-3.5 border rounded-lg text-[14px] font-medium transition-colors ${ continuousActive ? 'bg-cyan-500/10 border-cyan-500/40 text-cyan-300' : 'bg-base-850 hover:bg-base-800 border-base-600 text-gray-200' }`}
+              title={continuousActive ? 'Stop continuous readings' : 'Start continuous readings'}
             >
-              {continuousActive ? 'STOP' : 'STREAM'}
+              {continuousActive ? 'Streaming' : 'Stream'}
             </button>
             <button
-              onClick={() => exportSessionFile(session, workflowMode, phase as any)}
+              onClick={() => exportSessionFile(session, workflowMode, phase)}
               disabled={session.readings.length === 0}
-              className="px-2.5 sm:px-3 py-1.5 bg-base-800 hover:bg-base-700 disabled:bg-base-900 disabled:text-gray-700 border border-base-600 disabled:border-base-800 rounded text-xs text-gray-400 transition-colors"
-              title="Save progress to file"
+              className="h-10 px-3.5 bg-base-850 hover:bg-base-800 disabled:opacity-40 border border-base-600 rounded-lg text-[14px] font-medium text-gray-200 transition-colors"
+              title="Save progress to a .json file"
             >
-              SAVE
+              Save file
             </button>
           </div>
         </div>
       </div>
 
-      {/* Analytical Readout — mint workflow edge, big tabular number, tick-band progress */}
-      <div className="relative bg-base-850 border border-base-700 rounded-2xl overflow-hidden mb-3 sm:mb-4">
-        <div className="absolute left-0 top-0 bottom-0 w-[3px] bg-green-500" />
-        <div className="flex justify-between items-center px-4 sm:px-6 pt-3 sm:pt-4">
-          <div className="flex items-center gap-2">
-            <div className={`w-1.5 h-1.5 rounded-full ${isStable ? 'bg-green-400' : 'bg-amber-400 animate-pulse'}`} />
-            <span className={`text-[10px] font-mono font-medium uppercase tracking-[0.25em] ${isStable ? 'text-gray-400' : 'text-amber-400'}`}>
-              Live &middot; {isStable ? 'Stable' : 'Settling'}
+      {/* Live readout — the scale terminal's display, drawn large */}
+      <div className="bg-base-900 border border-base-700 rounded-2xl p-3 sm:p-4 mb-3 sm:mb-4">
+        <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto] gap-3 sm:gap-4">
+          <div className="bg-base-950 rounded-xl px-4 sm:px-6 pt-3 pb-2 sm:pt-4 sm:pb-3 border border-base-800 flex flex-col">
+            <span className={`self-start inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[13px] font-semibold ${
+              !currentReading ? 'bg-base-800 text-gray-500' : isStable ? 'bg-green-500/15 text-green-300' : 'bg-amber-500/15 text-amber-300'
+            }`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${!currentReading ? 'bg-gray-600' : isStable ? 'bg-green-400' : 'bg-amber-400 motion-safe:animate-pulse'}`} />
+              {!currentReading ? 'No reading' : isStable ? 'Stable' : 'Settling'}
             </span>
+            <div className="flex items-baseline gap-2 mt-1 my-auto">
+              <span className={`font-display font-medium leading-[0.9] tabular-nums text-[88px] sm:text-[132px] ${
+                !currentReading ? 'text-gray-700' : isStable ? 'text-gray-50' : 'text-gray-500'
+              }`}>
+                {displayWeight.toFixed(1)}
+              </span>
+              <span className="font-display text-[28px] sm:text-[36px] text-gray-500">{displayUnit}</span>
+            </div>
           </div>
-          <span className="text-[10px] font-mono text-gray-500 tracking-[0.2em] uppercase">9600&middot;8-N-1</span>
-        </div>
-        <div className="flex items-end justify-between px-4 sm:px-6 py-3 sm:py-4 gap-4 sm:gap-8">
-          <div className="flex items-baseline gap-2">
-            <span
-              className="text-[64px] sm:text-[88px] font-light leading-none tabular-nums text-gray-50"
-              style={{ letterSpacing: '-0.04em', fontVariantNumeric: 'tabular-nums' }}
-            >
-              {displayWeight.toFixed(1)}
-            </span>
-            <span className="text-[20px] sm:text-[22px] font-mono text-gray-500 mb-1 sm:mb-2">{displayUnit}</span>
-          </div>
-          <div className="flex gap-6 sm:gap-8 pb-2 sm:pb-3">
-            <div className="text-right">
-              <p className="text-[10px] font-mono uppercase tracking-[0.2em] text-gray-500">Plant</p>
-              <p className="text-base sm:text-lg font-mono tabular-nums text-gray-100 mt-0.5">
-                <span className="font-semibold">{session.readings.length}</span>
-                <span className="text-gray-600"> / {totalPlants}</span>
+          <div className="grid grid-cols-3 md:grid-cols-1 gap-2 md:w-[200px]">
+            <div className="rounded-xl bg-base-850 px-3.5 py-2.5">
+              <p className="text-[13px] text-gray-500">Plants</p>
+              <p className="font-display text-[28px] sm:text-[32px] leading-tight tabular-nums text-gray-50">
+                {session.readings.length}<span className="text-gray-600 text-[20px]"> / {totalPlants}</span>
               </p>
             </div>
-            <div className="text-right">
-              <p className="text-[10px] font-mono uppercase tracking-[0.2em] text-gray-500">Total</p>
-              <p className="text-base sm:text-lg font-mono tabular-nums text-gray-100 mt-0.5 font-semibold">
-                {(session.readings.reduce((s, r) => s + r.weightGrams, 0) / 1000).toFixed(2)}
-                <span className="text-gray-500 text-xs ml-0.5 font-light">kg</span>
+            <div className="rounded-xl bg-base-850 px-3.5 py-2.5">
+              <p className="text-[13px] text-gray-500">Total</p>
+              <p className="font-display text-[28px] sm:text-[32px] leading-tight tabular-nums text-gray-50">
+                {(runningTotalGrams / 1000).toFixed(2)}<span className="text-gray-500 text-[18px] ml-1">kg</span>
+              </p>
+            </div>
+            <div className="rounded-xl bg-base-850 px-3.5 py-2.5">
+              <p className="text-[13px] text-gray-500">Pounds</p>
+              <p className="font-display text-[28px] sm:text-[32px] leading-tight tabular-nums text-gray-50">
+                {runningTotalLbs.toFixed(2)}<span className="text-gray-500 text-[18px] ml-1">lb</span>
               </p>
             </div>
           </div>
         </div>
-        <div className="px-4 sm:px-6 pb-3 sm:pb-4">
-          <div className="relative h-6">
-            <div className="absolute left-0 right-0 top-1/2 h-px bg-base-700" />
-            <div className="absolute left-0 right-0 top-0 bottom-0 flex justify-between">
-              {Array.from({ length: Math.min(totalPlants, 78) + 1 }).map((_, i) => {
-                const major = i === 0 || i === totalPlants || i % Math.max(1, Math.ceil(totalPlants / 10)) === 0;
-                return <div key={i} className={`w-px ${major ? 'h-3 bg-gray-500' : 'h-1.5 bg-base-600'} self-center`} />;
-              })}
-            </div>
+        <div className="mt-3 sm:mt-4 px-1">
+          <div className="h-2.5 rounded-full bg-base-800 overflow-hidden">
             <div
-              className="absolute top-1/2 left-0 h-[2px] bg-green-500 -translate-y-1/2 transition-all duration-300"
+              className="h-full rounded-full bg-cyan-500 transition-[width] duration-300"
               style={{ width: `${Math.min(progress * 100, 100)}%` }}
             />
-            {session.readings.length > 0 && (
-              <div
-                className="absolute top-1/2 w-2 h-2 bg-green-400 rounded-full -translate-y-1/2 -translate-x-1/2 transition-all duration-300"
-                style={{ left: `${Math.min(progress * 100, 100)}%`, boxShadow: '0 0 12px rgba(124,255,176,0.6)' }}
-              />
-            )}
           </div>
-          <div className="flex justify-between text-[10px] font-mono text-gray-600 tracking-[0.1em] uppercase mt-1.5">
-            <span>0</span>
-            <span className="text-gray-400">{session.readings.length} of {totalPlants}</span>
-            <span>{totalPlants}</span>
+          <div className="flex justify-between text-[13px] text-gray-500 mt-1.5 tabular-nums">
+            <span>{Math.round(Math.min(progress, 1) * 100)}% weighed</span>
+            <span>{Math.max(totalPlants - session.readings.length, 0)} to go</span>
           </div>
         </div>
       </div>
+
+      {/* No scale feeding readings (e.g. resumed session) */}
+      {!scaleAvailable && (
+        <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-2.5 sm:p-3 mb-2 sm:mb-4 flex items-center justify-between gap-3">
+          <span className="text-amber-300 text-[13px] sm:text-sm">
+            {scaleError ?? 'No scale connected — weights can’t be captured until you connect one.'}
+          </span>
+          <button
+            onClick={onConnectScale}
+            className="shrink-0 h-10 px-4 bg-cyan-500 hover:bg-cyan-600 rounded-lg text-[14px] font-semibold text-white transition-colors"
+          >
+            Connect scale
+          </button>
+        </div>
+      )}
 
       {/* Duplicate Alert */}
       {duplicateAlert && (
         <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-2.5 sm:p-3 mb-2 sm:mb-4 flex items-center gap-2">
           <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0" />
-          <span className="text-red-400 text-xs sm:text-sm font-medium truncate">
+          <span className="text-red-400 text-[13px] sm:text-sm font-medium truncate">
             Duplicate: <span className="font-mono">{duplicateAlert}</span>
           </span>
         </div>
       )}
 
       <div className="space-y-2 sm:space-y-3">
-        {/* Scan input card */}
-        <div className="bg-base-900 border border-green-500/20 rounded-2xl p-3 sm:p-4">
-          {/* Scan input */}
+        {/* Scan card — step 1 tag, step 2 weight */}
+        <div className="bg-base-900 border border-base-700 rounded-2xl p-3 sm:p-4">
+          <div className="flex items-center gap-2 mb-2.5 text-[14px] font-medium">
+            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg ${!awaitingWeight ? 'bg-cyan-500 text-base-950' : 'bg-base-800 text-gray-400'}`}>
+              <span className="tabular-nums">1</span> Scan tag
+            </span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-gray-600" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>
+            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg ${awaitingWeight ? 'bg-cyan-500 text-base-950' : 'bg-base-800 text-gray-400'}`}>
+              <span className="tabular-nums">2</span> Place plant
+            </span>
+            <label className="ml-auto inline-flex items-center gap-2 cursor-pointer text-gray-300 select-none">
+              <span className="hidden sm:inline">Auto-capture</span>
+              <span className="sm:hidden">Auto</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoCapture}
+                onClick={() => setAutoCapture(v => !v)}
+                className={`relative w-11 h-6 rounded-full transition-colors ${autoCapture ? 'bg-cyan-500' : 'bg-base-600'}`}
+              >
+                <span className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${autoCapture ? 'translate-x-5' : ''}`} />
+              </button>
+            </label>
+          </div>
+
           <form onSubmit={handleTagSubmit}>
             <input
               ref={scanInputRef}
               type="text"
               value={tagInput}
               onChange={e => setTagInput(e.target.value)}
-              placeholder={awaitingWeight ? 'Capturing weight... (Space/Enter to record now)' : 'Scan METRC tag or type ID...'}
+              placeholder={awaitingWeight ? 'Weighing… Space or Enter records now' : 'Scan METRC tag or type the ID'}
               disabled={awaitingWeight}
-              className="w-full px-3 sm:px-4 py-3 sm:py-4 bg-base-800 border border-base-600 rounded-lg text-gray-100 placeholder-gray-600 focus:outline-none focus:border-green-500/50 font-mono text-base sm:text-lg text-center disabled:opacity-50 disabled:cursor-wait"
+              aria-label="METRC tag"
+              className="w-full px-4 py-4 bg-base-950 border-2 border-base-700 rounded-xl text-gray-50 placeholder-gray-600 placeholder:font-sans focus:outline-none focus:border-cyan-500 font-mono text-[18px] sm:text-[22px] text-center disabled:opacity-60 disabled:cursor-wait"
               autoFocus
             />
           </form>
 
-          {/* Status line */}
-          <div className="mt-2 flex justify-between items-center">
-            <div className="flex items-center gap-2">
-              {awaitingWeight && scannedTag && (
-                <span className="text-xs font-mono text-green-400 truncate max-w-[150px] sm:max-w-none">
+          {awaitingWeight ? (
+            <div className="mt-2.5 flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="px-2 py-1 rounded-md bg-amber-400 text-base-950 font-mono text-[14px] font-semibold truncate max-w-[220px] sm:max-w-none">
                   {scannedTag}
                 </span>
-              )}
-              {awaitingWeight && autoCapture && (
-                <span className={`text-[10px] sm:text-xs font-medium uppercase ${armed ? 'text-green-400' : 'text-gray-600'}`}>
-                  {armed ? 'Armed' : 'Stabilizing...'}
+                <span className={`text-[14px] font-medium ${autoCapture ? (armed ? 'text-cyan-300' : 'text-gray-400') : 'text-gray-400'}`}>
+                  {autoCapture ? (armed ? 'Waiting for a steady weight' : 'Stabilizing…') : 'Press Space or Enter to record'}
                 </span>
-              )}
-              {awaitingWeight && !autoCapture && (
-                <span className="text-[10px] sm:text-xs font-medium uppercase text-gray-600">
-                  Press Space/Enter to record
-                </span>
-              )}
-              {!awaitingWeight && !allDone && (
-                <span className="text-xs text-gray-600">Scan next tag to begin</span>
-              )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={handleManualRecord}
+                  disabled={!currentReading}
+                  className="h-10 px-4 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-base-950 text-[14px] font-semibold transition-colors"
+                >
+                  Record now
+                </button>
+                <button onClick={handleCancelTag} className="h-10 px-3 rounded-lg text-[14px] text-gray-400 hover:text-gray-100">
+                  Cancel
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              {awaitingWeight && (
-                <>
-                  <button
-                    onClick={handleManualRecord}
-                    disabled={!currentReading}
-                    className="text-xs text-green-500 hover:text-green-400 disabled:text-gray-700 font-medium"
-                  >
-                    Record Now
-                  </button>
-                  <button onClick={handleCancelTag} className="text-xs text-gray-600 hover:text-gray-400">
-                    Cancel
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* Auto-capture toggle */}
-          <div className="mt-2 flex items-center justify-center">
-            <button
-              onClick={() => setAutoCapture(v => !v)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors border ${
-                autoCapture
-                  ? 'bg-green-500/15 border-green-500/30 text-green-400'
-                  : 'bg-base-800 hover:bg-base-700 border-base-600 text-gray-500'
-              }`}
-            >
-              Auto-Capture {autoCapture ? 'ON' : 'OFF'}
-            </button>
-          </div>
+          ) : !allDone ? (
+            <p className="mt-2.5 text-[14px] text-gray-500">
+              Next: plant {nextPlant}{selectedStrain && !singleStrain ? `, ${selectedStrain}` : ''}
+            </p>
+          ) : null}
         </div>
 
-        {/* Strain selector pills */}
+        {/* Strain selector */}
         {!singleStrain && (
-          <div className="flex flex-wrap gap-1.5 sm:gap-2">
+          <div className="flex flex-wrap gap-2">
             {strainCounts.map(sc => (
               <button
                 key={sc.id}
                 onClick={() => setSelectedStrain(sc.strain)}
                 disabled={sc.remaining <= 0}
-                className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors border ${
-                  selectedStrain === sc.strain
-                    ? 'bg-green-500/15 border-green-500/30 text-green-400'
-                    : sc.remaining > 0
-                      ? 'bg-base-800 border-base-600 text-gray-400'
-                      : 'bg-base-900 border-base-800 text-gray-700 cursor-not-allowed'
-                }`}
+                className={`h-11 px-3.5 rounded-xl text-[15px] font-medium transition-colors border ${ selectedStrain === sc.strain ? 'bg-cyan-500/15 border-cyan-500/60 text-cyan-200' : sc.remaining > 0 ? 'bg-base-850 border-base-700 text-gray-300 hover:border-base-600' : 'bg-base-900 border-base-800 text-gray-600 line-through cursor-not-allowed' }`}
               >
                 {sc.strain}
-                <span className="ml-1.5 text-[10px] sm:text-xs font-mono opacity-70">{sc.weighed}/{sc.plantCount}</span>
+                <span className="tabular-nums ml-2 text-[14px] opacity-70">{sc.weighed}/{sc.plantCount}</span>
               </button>
             ))}
           </div>
@@ -634,18 +623,16 @@ export function WetWeighingStation({
 
         {/* Last recorded confirmation + undo */}
         {lastRecorded && (
-          <div className="flex items-center justify-between bg-green-500/5 border border-green-500/15 rounded-lg px-3 py-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="w-1.5 h-1.5 rounded-full bg-green-500 shrink-0" />
-              <span className="text-xs text-green-400/80 font-mono truncate">
-                #{lastRecorded.plantNumber} {lastRecorded.tagId.slice(-8)}
-              </span>
-              <span className="text-xs text-gray-500 font-mono">{lastRecorded.weightGrams.toFixed(1)}g</span>
-              <span className="text-xs text-gray-600">{lastRecorded.strain}</span>
+          <div className="flex items-center justify-between gap-3 bg-base-900 border border-base-700 rounded-xl px-3.5 py-2.5">
+            <div className="flex items-center gap-3 min-w-0 text-[14px]">
+              <span className="w-2 h-2 rounded-full bg-green-400 shrink-0" />
+              <span className="text-gray-300 tabular-nums shrink-0">Plant {lastRecorded.plantNumber}</span>
+              <span className="font-mono text-gray-400 truncate">{lastRecorded.tagId}</span>
+              <span className="tabular-nums font-semibold text-gray-50 shrink-0">{lastRecorded.weightGrams.toFixed(1)} g</span>
             </div>
             <button
               onClick={handleUndoLast}
-              className="text-xs text-gray-600 hover:text-red-400 transition-colors shrink-0 ml-2"
+              className="h-9 px-3 rounded-lg border border-base-600 text-[14px] text-gray-300 hover:text-red-300 hover:border-red-500/50 transition-colors shrink-0"
             >
               Undo
             </button>
@@ -653,64 +640,79 @@ export function WetWeighingStation({
         )}
 
         {allDone && (
-          <div className="bg-green-500/10 border border-green-500/20 rounded-lg p-3 text-center">
-            <p className="text-green-400 font-medium text-sm uppercase tracking-wider">
-              All {totalPlants} plants weighed
+          <div className="bg-cyan-500/15 border border-cyan-500/40 rounded-xl p-3.5 text-center">
+            <p className="text-cyan-200 font-semibold text-[16px]">
+              All {totalPlants} plants weighed. Finish the harvest below.
             </p>
           </div>
         )}
 
-        {/* Strain totals */}
-        <div className="flex gap-2 overflow-x-auto pb-1">
-          {strainCounts.map(sc => {
-            const strainGrams = session.readings.filter(r => r.strain === sc.strain).reduce((sum, r) => sum + r.weightGrams, 0);
-            return (
-              <div key={sc.id} className="bg-base-900 border border-base-700 rounded-lg px-2.5 sm:px-3 py-2 shrink-0">
-                <p className="text-[10px] sm:text-xs font-medium text-gray-500 truncate">{sc.strain}</p>
-                <p className="text-sm sm:text-base font-mono text-gray-100 tabular-nums">{strainGrams.toFixed(0)}<span className="text-[10px] text-gray-500 ml-0.5">g</span></p>
-                <p className="text-[10px] font-mono text-gray-600">{sc.weighed}/{sc.plantCount}</p>
-              </div>
-            );
-          })}
-          <div className="bg-base-900 border border-green-500/20 rounded-lg px-2.5 sm:px-3 py-2 shrink-0">
-            <p className="text-[10px] sm:text-xs font-medium text-green-400/70">Total</p>
-            <p className="text-sm sm:text-base font-mono text-gray-100 tabular-nums">{runningTotalGrams.toFixed(0)}<span className="text-[10px] text-gray-500 ml-0.5">g</span></p>
-            <p className="text-[10px] font-mono text-gray-600">{runningTotalLbs.toFixed(2)} lbs</p>
+        {/* Strain totals — one bar per strain, filled by plants weighed */}
+        <div className="bg-base-900 border border-base-700 rounded-2xl px-3.5 sm:px-4 py-3">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-4 gap-y-2.5 items-center text-[14px]">
+            {strainCounts.map(sc => {
+              const strainGrams = session.readings.filter(r => r.strain === sc.strain).reduce((sum, r) => sum + r.weightGrams, 0);
+              const pct = sc.plantCount > 0 ? Math.min(100, (sc.weighed / sc.plantCount) * 100) : 0;
+              return (
+                <div key={sc.id} className="contents">
+                  <div className="min-w-0">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-gray-200 font-medium truncate">{sc.strain}</span>
+                      <span className="tabular-nums text-gray-500 shrink-0">{sc.weighed}/{sc.plantCount}</span>
+                    </div>
+                    <div className="mt-1 h-1.5 rounded-full bg-base-800 overflow-hidden">
+                      <div className="h-full bg-cyan-500/80" style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                  <span className="tabular-nums text-gray-100 text-right whitespace-nowrap">{strainGrams.toFixed(0)} g</span>
+                  <span className="tabular-nums text-gray-500 text-right whitespace-nowrap">{(strainGrams / GRAMS_PER_LB).toFixed(2)} lb</span>
+                </div>
+              );
+            })}
+            {!singleStrain && (
+              <>
+                <span className="text-gray-50 font-semibold border-t border-base-700 pt-2">Total</span>
+                <span className="tabular-nums text-gray-50 font-semibold text-right whitespace-nowrap border-t border-base-700 pt-2">{runningTotalGrams.toFixed(0)} g</span>
+                <span className="tabular-nums text-gray-300 text-right whitespace-nowrap border-t border-base-700 pt-2">{runningTotalLbs.toFixed(2)} lb</span>
+              </>
+            )}
           </div>
         </div>
 
         {/* Recent Entries — click row to edit */}
         {session.readings.length > 0 && (
-          <div className="bg-base-900 border border-base-700 rounded-lg overflow-hidden">
-            <div className="bg-base-800 px-3 sm:px-4 py-1.5 sm:py-2 border-b border-base-700 flex justify-between items-center">
-              <h3 className="text-[10px] sm:text-xs font-medium uppercase tracking-widest text-gray-500">
-                Entries
+          <div className="bg-base-900 border border-base-700 rounded-2xl overflow-hidden">
+            <div className="px-3.5 sm:px-4 py-2.5 border-b border-base-700 flex justify-between items-center gap-3">
+              <h3 className="text-[20px] font-semibold text-gray-50">
+                Entries <span className="text-gray-500 tabular-nums">{session.readings.length}</span>
               </h3>
-              <span className="text-[10px] text-gray-600">Click row to edit</span>
+              {editError
+                ? <span className="text-[14px] text-red-300">{editError}</span>
+                : <span className="text-[14px] text-gray-500">Tap a row to edit</span>}
             </div>
             <div className="max-h-48 sm:max-h-64 overflow-y-auto">
-              <table className="w-full text-left text-xs sm:text-sm">
+              <table className="w-full text-left text-[14px] sm:text-[15px]">
                 <thead className="sticky top-0 bg-base-900 border-b border-base-700">
                   <tr>
-                    <th className="px-2 sm:px-4 py-1 sm:py-1.5 text-[10px] sm:text-xs font-medium uppercase tracking-widest text-gray-500">#</th>
-                    <th className="px-2 sm:px-4 py-1 sm:py-1.5 text-[10px] sm:text-xs font-medium uppercase tracking-widest text-gray-500">Tag ID</th>
-                    <th className="hidden sm:table-cell px-4 py-1.5 text-xs font-medium uppercase tracking-widest text-gray-500">Strain</th>
-                    <th className="px-2 sm:px-4 py-1 sm:py-1.5 text-[10px] sm:text-xs font-medium uppercase tracking-widest text-gray-500 text-right">Weight</th>
+                    <th className="px-2 sm:px-4 py-1 sm:py-1.5 text-[12px] sm:text-[13px] font-medium text-gray-500">#</th>
+                    <th className="px-2 sm:px-4 py-1 sm:py-1.5 text-[12px] sm:text-[13px] font-medium text-gray-500">Tag ID</th>
+                    <th className="hidden sm:table-cell px-4 py-1.5 text-[13px] font-medium text-gray-500">Strain</th>
+                    <th className="px-2 sm:px-4 py-1 sm:py-1.5 text-[12px] sm:text-[13px] font-medium text-gray-500 text-right">Weight</th>
                     <th className="w-8"></th>
                   </tr>
                 </thead>
                 <tbody>
                   {[...session.readings].reverse().slice(0, 30).map((r, i) => (
                     editingId === r.id ? (
-                      <tr key={r.id} className="bg-green-500/5 border-y border-green-500/20">
-                        <td className="px-2 sm:px-4 py-1.5 font-mono text-gray-400">{r.plantNumber}</td>
+                      <tr key={r.id} className="bg-cyan-500/5 border-y border-cyan-500/20">
+                        <td className="tabular-nums px-2 sm:px-4 py-1.5 text-gray-400">{r.plantNumber}</td>
                         <td className="px-1 sm:px-2 py-1">
                           <input
                             type="text"
                             value={editValues.tagId}
                             onChange={e => setEditValues(v => ({ ...v, tagId: e.target.value }))}
                             onKeyDown={e => { if (e.key === 'Enter') saveEdit(); if (e.key === 'Escape') cancelEdit(); }}
-                            className="w-full px-1.5 py-0.5 bg-base-800 border border-green-500/30 rounded text-green-400 font-mono text-xs focus:outline-none focus:border-green-500/60"
+                            className="tabular-nums w-full px-1.5 py-0.5 bg-base-800 border border-cyan-500/30 rounded text-cyan-400 text-[13px] focus:outline-none focus:border-cyan-500/60"
                             autoFocus
                           />
                         </td>
@@ -718,7 +720,7 @@ export function WetWeighingStation({
                           <select
                             value={editValues.strain}
                             onChange={e => setEditValues(v => ({ ...v, strain: e.target.value }))}
-                            className="w-full px-1.5 py-0.5 bg-base-800 border border-green-500/30 rounded text-gray-300 text-xs focus:outline-none focus:border-green-500/60"
+                            className="w-full px-1.5 py-0.5 bg-base-800 border border-cyan-500/30 rounded text-gray-300 text-[13px] focus:outline-none focus:border-cyan-500/60"
                           >
                             {session.config.strains.map(s => (
                               <option key={s.id} value={s.strain}>{s.strain}</option>
@@ -732,14 +734,14 @@ export function WetWeighingStation({
                             value={editValues.weightGrams}
                             onChange={e => setEditValues(v => ({ ...v, weightGrams: e.target.value }))}
                             onKeyDown={e => { if (e.key === 'Enter') saveEdit(); if (e.key === 'Escape') cancelEdit(); }}
-                            className="w-16 sm:w-20 px-1.5 py-0.5 bg-base-800 border border-green-500/30 rounded text-gray-200 font-mono text-xs text-right focus:outline-none focus:border-green-500/60"
+                            className="tabular-nums w-16 sm:w-20 px-1.5 py-0.5 bg-base-800 border border-cyan-500/30 rounded text-gray-200 text-[13px] text-right focus:outline-none focus:border-cyan-500/60"
                           />
                         </td>
                         <td className="px-1 py-1">
                           <div className="flex gap-1">
-                            <button onClick={saveEdit} className="text-green-400 hover:text-green-300 text-xs" title="Save">&#10003;</button>
-                            <button onClick={cancelEdit} className="text-gray-500 hover:text-gray-300 text-xs" title="Cancel">&#10005;</button>
-                            <button onClick={() => deleteReading(r.id)} className="text-red-500/50 hover:text-red-400 text-xs" title="Delete">&#128465;</button>
+                            <button onClick={saveEdit} className="text-cyan-400 hover:text-cyan-300 text-[13px]" title="Save">&#10003;</button>
+                            <button onClick={cancelEdit} className="text-gray-500 hover:text-gray-300 text-[13px]" title="Cancel">&#10005;</button>
+                            <button onClick={() => deleteReading(r.id)} className="text-red-500/50 hover:text-red-400 text-[13px]" title="Delete">&#128465;</button>
                           </div>
                         </td>
                       </tr>
@@ -750,9 +752,9 @@ export function WetWeighingStation({
                         className={`cursor-pointer hover:bg-base-700/50 transition-colors ${i % 2 === 0 ? 'bg-base-900' : 'bg-base-800/30'}`}
                       >
                         <td className="px-2 sm:px-4 py-1 sm:py-1.5 font-mono text-gray-400">{r.plantNumber}</td>
-                        <td className="px-2 sm:px-4 py-1 sm:py-1.5 font-mono text-green-400/80 truncate max-w-[120px] sm:max-w-none">{r.tagId}</td>
+                        <td className="px-2 sm:px-4 py-1 sm:py-1.5 font-mono text-cyan-400/80 truncate max-w-[120px] sm:max-w-none">{r.tagId}</td>
                         <td className="hidden sm:table-cell px-4 py-1.5 text-gray-300">{r.strain}</td>
-                        <td className="px-2 sm:px-4 py-1 sm:py-1.5 font-mono text-right text-gray-200">{r.weightGrams.toFixed(1)}</td>
+                        <td className="tabular-nums px-2 sm:px-4 py-1 sm:py-1.5 text-right text-gray-200">{r.weightGrams.toFixed(1)}</td>
                         <td></td>
                       </tr>
                     )
@@ -768,14 +770,14 @@ export function WetWeighingStation({
       <div className="mt-3 sm:mt-4">
         <button
           onClick={() => setShowShortcuts(v => !v)}
-          className="w-full flex items-center justify-between px-3 py-1.5 bg-base-900 hover:bg-base-800 border border-base-700 rounded text-[10px] sm:text-xs text-gray-500 transition-colors"
+          className="w-full flex items-center justify-between px-3 py-1.5 bg-base-900 hover:bg-base-800 border border-base-700 rounded text-[12px] sm:text-[13px] text-gray-500 transition-colors"
           aria-expanded={showShortcuts}
         >
-          <span className="uppercase tracking-widest">Keyboard Shortcuts</span>
+          <span className="font-medium">Keyboard shortcuts</span>
           <span>{showShortcuts ? '▲' : '▼'}</span>
         </button>
         {showShortcuts && (
-          <div className="mt-1 px-3 py-2 bg-base-900/60 border border-base-700/60 rounded text-[10px] sm:text-xs text-gray-500 grid grid-cols-2 sm:grid-cols-5 gap-y-1 gap-x-3 font-mono">
+          <div className="mt-1 px-3 py-2 bg-base-900/60 border border-base-700/60 rounded text-[12px] sm:text-[13px] text-gray-500 grid grid-cols-2 sm:grid-cols-5 gap-y-1 gap-x-3 font-mono">
             <span><kbd className="px-1 py-0.5 bg-base-800 border border-base-600 rounded text-gray-400">Space</kbd> / <kbd className="px-1 py-0.5 bg-base-800 border border-base-600 rounded text-gray-400">Enter</kbd> record</span>
             <span><kbd className="px-1 py-0.5 bg-base-800 border border-base-600 rounded text-gray-400">Z</kbd> undo last</span>
             <span><kbd className="px-1 py-0.5 bg-base-800 border border-base-600 rounded text-gray-400">T</kbd> tare</span>
@@ -789,13 +791,9 @@ export function WetWeighingStation({
       <div className="mt-2 sm:mt-4">
         <button
           onClick={() => setConfirmFinish(true)}
-          className={`w-full py-3 font-medium rounded-lg transition-colors border text-sm ${
-            allDone
-              ? 'bg-green-600 hover:bg-green-500 text-white border-green-500/30'
-              : 'bg-base-800 hover:bg-base-700 text-gray-400 border-base-600'
-          }`}
+          className={`w-full h-14 font-semibold rounded-xl transition-colors border text-[17px] ${ allDone ? 'bg-cyan-500 hover:bg-cyan-400 text-base-950 border-cyan-400' : 'bg-base-850 hover:bg-base-800 text-gray-200 border-base-600' }`}
         >
-          Finish Harvest {!allDone && `(${session.readings.length}/${totalPlants})`}
+          Finish harvest {!allDone && `(${session.readings.length}/${totalPlants})`}
         </button>
       </div>
 
@@ -814,23 +812,23 @@ export function WetWeighingStation({
             <h3 className="text-base sm:text-lg font-semibold text-gray-100 mb-1">
               Finish harvest?
             </h3>
-            <p className="text-xs sm:text-sm text-gray-500 mb-4">
+            <p className="text-[13px] sm:text-sm text-gray-500 mb-4">
               {allDone
                 ? 'All plants weighed. This will lock the session and open the summary.'
-                : `Only ${session.readings.length} of ${totalPlants} plants recorded. You can still come back if you finish early.`}
+                : `Only ${session.readings.length} of ${totalPlants} plants recorded. Finishing now closes the session — use Save file first if you may need to continue it later.`}
             </p>
             <div className="bg-base-800 border border-base-700 rounded p-3 mb-4 grid grid-cols-3 gap-2 text-center">
               <div>
-                <p className="text-[10px] uppercase tracking-widest text-gray-600">Plants</p>
-                <p className="text-sm font-mono text-gray-200">{session.readings.length}/{totalPlants}</p>
+                <p className="text-[12px] text-gray-600 font-medium">Plants</p>
+                <p className="tabular-nums text-sm text-gray-200">{session.readings.length}/{totalPlants}</p>
               </div>
               <div>
-                <p className="text-[10px] uppercase tracking-widest text-gray-600">Total</p>
-                <p className="text-sm font-mono text-gray-200">{runningTotalGrams.toFixed(0)}g</p>
+                <p className="text-[12px] text-gray-600 font-medium">Total</p>
+                <p className="tabular-nums text-sm text-gray-200">{runningTotalGrams.toFixed(0)}g</p>
               </div>
               <div>
-                <p className="text-[10px] uppercase tracking-widest text-gray-600">Lbs</p>
-                <p className="text-sm font-mono text-gray-200">{runningTotalLbs.toFixed(2)}</p>
+                <p className="text-[12px] text-gray-600 font-medium">Lbs</p>
+                <p className="tabular-nums text-sm text-gray-200">{runningTotalLbs.toFixed(2)}</p>
               </div>
             </div>
             <div className="flex gap-2">
@@ -838,17 +836,13 @@ export function WetWeighingStation({
                 onClick={() => setConfirmFinish(false)}
                 className="flex-1 py-2.5 bg-base-800 hover:bg-base-700 border border-base-600 text-gray-300 text-sm rounded transition-colors"
               >
-                Keep Weighing
+                Keep weighing
               </button>
               <button
                 onClick={() => { setConfirmFinish(false); onFinish(); }}
-                className={`flex-1 py-2.5 text-sm font-medium rounded transition-colors border ${
-                  allDone
-                    ? 'bg-green-600 hover:bg-green-500 text-white border-green-500/30'
-                    : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-500/30'
-                }`}
+                className={`flex-1 py-2.5 text-sm font-medium rounded transition-colors border ${ allDone ? 'bg-cyan-600 hover:bg-cyan-500 text-white border-cyan-500/30' : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-500/30' }`}
               >
-                {allDone ? 'Finish' : 'Finish Anyway'}
+                {allDone ? 'Finish' : 'Finish anyway'}
               </button>
             </div>
           </div>

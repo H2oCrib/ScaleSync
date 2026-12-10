@@ -1,43 +1,11 @@
 import ExcelJS from 'exceljs';
-import type { StrainSession, StrainSummary } from './types';
-import { GRAMS_PER_LB, VERIFICATION_TOLERANCE_GRAMS } from './types';
+import type { StrainSession } from './types';
+import { GRAMS_PER_LB } from './types';
+import { computeSummaries } from './summaries';
 import {
   NAVY, LIGHT_BLUE, LIGHT_GRAY, GREEN_FILL, RED_FILL, STRAIN_HEADER,
   THIN_BORDER, BOLD_FONT, HEADER_FONT, TITLE_FONT,
 } from './excel-styles';
-
-export function computeSummaries(sessions: StrainSession[]): StrainSummary[] {
-  return sessions.map(s => {
-    const totalGrams = s.readings.reduce((sum, r) => sum + r.weightGrams, 0);
-    const totalLbs = totalGrams / GRAMS_PER_LB;
-
-    // Determine claimed in grams for comparison
-    let claimedInGrams: number | null = null;
-    if (s.config.claimedLbs != null) claimedInGrams = s.config.claimedLbs * GRAMS_PER_LB;
-    else if (s.config.claimedGrams != null) claimedInGrams = s.config.claimedGrams;
-
-    const differenceGrams = claimedInGrams != null ? totalGrams - claimedInGrams : null;
-
-    const fullCount = s.readings.filter(r => !r.isPartial).length;
-    const partialReadings = s.readings.filter(r => r.isPartial);
-
-    return {
-      strain: s.config.strain,
-      type: s.config.type,
-      units: fullCount + partialReadings.length,
-      fullUnits: fullCount,
-      partials: partialReadings.length,
-      totalGrams: Math.round(totalGrams * 10) / 10,
-      totalLbs: Math.round(totalLbs * 100) / 100,
-      claimedLbs: s.config.claimedLbs,
-      claimedGrams: s.config.claimedGrams,
-      differenceGrams: differenceGrams != null ? Math.round(differenceGrams * 10) / 10 : null,
-      status: differenceGrams != null
-        ? (Math.abs(differenceGrams) <= VERIFICATION_TOLERANCE_GRAMS ? 'VERIFIED' : 'VARIANCE')
-        : null,
-    };
-  });
-}
 
 export async function exportExcel(sessions: StrainSession[]) {
   const summaries = computeSummaries(sessions);
@@ -150,7 +118,8 @@ export async function exportExcel(sessions: StrainSession[]) {
   grandRow.getCell(2).value = '';
   grandRow.getCell(3).value = summaries.reduce((s, r) => s + r.units, 0);
   grandRow.getCell(4).value = Math.round(summaries.reduce((s, r) => s + r.totalGrams, 0) * 10) / 10;
-  grandRow.getCell(5).value = Math.round(summaries.reduce((s, r) => s + r.totalLbs, 0) * 100) / 100;
+  // Sum grams first, then convert — summing per-strain rounded lbs drifts.
+  grandRow.getCell(5).value = Math.round((summaries.reduce((s, r) => s + r.totalGrams, 0) / GRAMS_PER_LB) * 100) / 100;
 
   grandRow.getCell(4).numFmt = '#,##0.0';
   grandRow.getCell(5).numFmt = '#,##0.00';
@@ -294,5 +263,5 @@ export async function exportExcel(sessions: StrainSession[]) {
   a.href = url;
   a.download = `weight-verification-${new Date().toISOString().slice(0, 10)}.xlsx`;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000); // sync revoke can cancel the download
 }
