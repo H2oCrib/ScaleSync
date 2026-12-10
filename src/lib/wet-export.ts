@@ -104,7 +104,7 @@ export async function exportWetExcel(session: HarvestSession) {
   const grandPlants = summaries.reduce((s, r) => s + r.plantCount, 0);
   const grandWeighed = summaries.reduce((s, r) => s + r.plantsWeighed, 0);
   const grandGrams = Math.round(summaries.reduce((s, r) => s + r.totalGrams, 0) * 10) / 10;
-  const grandLbs = Math.round(summaries.reduce((s, r) => s + r.totalLbs, 0) * 100) / 100;
+  const grandLbs = Math.round((grandGrams / GRAMS_PER_LB) * 100) / 100;
   const grandAvg = grandWeighed > 0 ? Math.round((grandGrams / grandWeighed) * 10) / 10 : 0;
 
   grandRow.getCell(1).value = 'GRAND TOTAL';
@@ -228,5 +228,5 @@ export async function exportWetExcel(session: HarvestSession) {
   const safeName = session.config.batchName.replace(/[^a-zA-Z0-9\s-]/g, '').replace(/\s+/g, '-').toLowerCase();
   a.download = `wet-weight-${safeName}-${new Date().toISOString().slice(0, 10)}.xlsx`;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000); // sync revoke can cancel the download
 }

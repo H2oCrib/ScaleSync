@@ -54,6 +54,7 @@ Then apply the schema from your Supabase **SQL Editor**:
 ```sql
 -- contents of supabase/migrations/0001_scalesync_init.sql
 -- plus supabase/migrations/0002_allow_anon_delete_harvest.sql
+-- plus supabase/migrations/0003_sync_edits_and_strain_upsert.sql
 ```
 
 What the cloud integration adds:
@@ -156,6 +157,7 @@ supabase/
   migrations/
     0001_scalesync_init.sql   schema + RLS + realtime publication
     0002_allow_anon_delete_harvest.sql
+    0003_sync_edits_and_strain_upsert.sql   strain upsert + reading delete policies
 scripts/
   launch.sh                   desktop-launcher shell (embedded in .app)
   build-app.sh                assembles ~/Desktop/ScaleSync.app

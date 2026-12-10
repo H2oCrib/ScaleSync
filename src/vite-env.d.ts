@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 
 // Web Serial API types
-interface SerialPort {
+interface SerialPort extends EventTarget {
   readable: ReadableStream<Uint8Array> | null;
   writable: WritableStream<Uint8Array> | null;
   open(options: SerialOptions): Promise<void>;
@@ -19,7 +19,7 @@ interface SerialOptions {
 type ParityType = 'none' | 'even' | 'odd';
 type FlowControlType = 'none' | 'hardware';
 
-interface Serial {
+interface Serial extends EventTarget {
   requestPort(options?: SerialPortRequestOptions): Promise<SerialPort>;
   getPorts(): Promise<SerialPort[]>;
 }
